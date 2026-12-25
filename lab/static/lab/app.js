@@ -222,6 +222,10 @@
     document.querySelectorAll("#canvas-scenarios .scenario-btn").forEach(function (btn) {
       btn.classList.toggle("is-active", btn.dataset.scenario === key);
     });
+    var select = byId("canvas-select");
+    if (select) {
+      select.value = key || "";
+    }
   }
 
   function destroyCanvas() {
@@ -280,13 +284,39 @@
 
   function renderCanvasScenarios() {
     var host = byId("canvas-scenarios");
+    var select = byId("canvas-select");
     if (!host) {
       return;
     }
     host.replaceChildren();
+    if (select) {
+      select.replaceChildren();
+    }
     if (!state.scenarios.length) {
       host.appendChild(make("span", "muted", "当前身份暂无已授权场景"));
+      if (select) {
+        var emptyOption = make("option", "", "当前身份暂无已授权流程");
+        emptyOption.value = "";
+        select.appendChild(emptyOption);
+        select.disabled = true;
+      }
       return;
+    }
+    if (select) {
+      var placeholder = make("option", "", "请选择流程（共 " + state.scenarios.length + " 个）");
+      placeholder.value = "";
+      select.appendChild(placeholder);
+      state.scenarios.forEach(function (item) {
+        var option = make(
+          "option",
+          "",
+          item.label + "（资源 " + item.resource_id + " · " + item.permission_type + "）"
+        );
+        option.value = item.scenario;
+        select.appendChild(option);
+      });
+      select.disabled = false;
+      select.value = state.currentScenario ? state.currentScenario.scenario : "";
     }
     state.scenarios.forEach(function (item) {
       var btn = make("button", "btn scenario-btn", item.label + "（" + item.permission_type + "）");
@@ -562,6 +592,21 @@
         loadCanvas(state.currentScenario);
       }
     });
+    var canvasSelect = byId("canvas-select");
+    if (canvasSelect) {
+      canvasSelect.addEventListener("change", function () {
+        var key = canvasSelect.value;
+        if (!key) {
+          return;
+        }
+        var scenario = state.scenarios.find(function (item) {
+          return item.scenario === key;
+        });
+        if (scenario) {
+          loadCanvas(scenario);
+        }
+      });
+    }
     byId("canvas-close").addEventListener("click", closeCanvas);
     byId("sdk-run").addEventListener("click", runSdkCheck);
     byId("report-refresh").addEventListener("click", loadReport);

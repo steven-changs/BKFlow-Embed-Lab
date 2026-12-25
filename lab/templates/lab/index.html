@@ -66,7 +66,13 @@
           <p class="muted">仅展示当前身份已获业务授权的场景；未授权入口不会出现在此处，后端也会独立拒绝。</p>
         </div>
         <div class="toolbar">
-          <div class="scenario-list" id="canvas-scenarios"></div>
+          <div class="canvas-controls">
+            <label class="field">
+              <span>选择流程</span>
+              <select id="canvas-select" disabled></select>
+            </label>
+            <div class="scenario-list" id="canvas-scenarios"></div>
+          </div>
           <div class="toolbar-actions">
             <button type="button" class="btn" id="canvas-reload" disabled>重新申请并加载</button>
             <button type="button" class="btn btn-ghost" id="canvas-close" disabled>关闭画布</button>

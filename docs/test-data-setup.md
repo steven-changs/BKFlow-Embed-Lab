@@ -129,6 +129,7 @@
 - `kind=template_edit` → `TEMPLATE` + `EDIT`，路由 `template/edit/{资源}/?space_id={G}&token={票据}`，受 `LAB_ENABLE_EDIT` 开关控制（PMC 初始 `false`）；
 - `kind=task_view` → `TASK` + `VIEW`，路由 `taskflow/execute/{G}/?instanceId={任务}/&token={票据}`，受 `LAB_ENABLE_TASK` 开关控制（PMC 初始 `false`）；
 - `resources` 支持 `"*"`（全租户共用）或按租户映射；未配置对应租户时拒绝（`resource_not_configured`）；
+- 需要展示、切换多个模板时，在 `scenarios` 中为每个模板增加独立场景键（如 `shared_view_2`），页面会自动在“选择流程”下拉框和场景按钮中列出；同一时刻只加载一个 iframe，切换时销毁旧画布再新建；
 - 首版只支持以上三种 `kind`，不提供调试/执行/任意 URL 场景；在场景列表中未授权条目对当前身份隐藏，后端仍独立拒绝。
 
 ## 5. 验证数据是否生效

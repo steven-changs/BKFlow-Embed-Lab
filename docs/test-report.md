@@ -87,7 +87,8 @@
   - 响应 CSP 已放行 `frame-src 'self' http://localhost:8000`、`form-action 'self' http://localhost:8000`；
   - BKFlow 页面响应无 `X-Frame-Options`、无 `CSP frame-ancestors` 阻断；
   - 无头 Chrome 实际加载：iframe 内成功渲染 BKFlow 画布页面（模板 S，开始 → 简单测试节点 → 结束），网络请求 `GET http://localhost:8000/template/view/13/` 返回 200，验收台脱敏记录为 `iframe / shared_view / ok`；
-  - 截图临时文件：`C:/Users/12202/AppData/Local/Temp/bkflow-embed-lab-local-iframe.png`（仅本地验证，不含真实凭据）。
+  - 截图临时文件：`C:/Users/12202/AppData/Local/Temp/bkflow-embed-lab-local-iframe.png`（仅本地验证，不含真实凭据）；
+  - 多流程切换：画布页提供“选择流程”下拉框与场景按钮，本地示例配置 5 个场景（模板 12/13/14/15）；切换到模板 12 后 iframe 渲染“全租户空间-system公共流程”画布（开始 → 消息展示 → 结束），脱敏记录为 `iframe / shared_flow_12 / ok`。
 - 边界说明：本地 BKFlow 因 `local_settings.py` 启用 FakeUser 管理员且豁免登录，模板接口在无真实 BKFlow Token 记录时也可读取；因此本联调**只证明 iframe 跨端口嵌入与画布渲染可行**，不证明 PMC 真实用户态票据签发、权限隔离或资源可见性通过。
 - 新增自动化覆盖：`LocalBkflowOverrideTests` 2 项（本地 BKFlow 地址拼接与 CSP 放行、非法本地地址导致就绪失败）、`ReferrerPolicyAndCsrfOriginTests` 3 项（表单页面 same-origin、API/跳转 no-referrer、同源 Origin 通过 CSRF）；测试总数更新为 56 项，全部通过。
 - 修复记录：初版对登录页/主页也返回 `Referrer-Policy: no-referrer`，Chrome 提交表单时发送 `Origin: null` 被 Django CSRF 来源校验拒绝（`Origin checking failed - null`）。已将承载表单的页面改为 `Referrer-Policy: same-origin`，API/跳转/错误页仍为 `no-referrer`；真实浏览器行为（不篡改 Origin）复验登录与 iframe 画布渲染通过。

@@ -234,6 +234,13 @@ h2 {
   flex-wrap: wrap;
 }
 
+.canvas-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
 .btn {
   appearance: none;
   border: 1px solid var(--bk-border);

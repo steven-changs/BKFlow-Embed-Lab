@@ -57,11 +57,11 @@ cd D:/program/project/BAK1/BKFlow-Embed-Lab
 python manage.py migrate
 LAB_MODE=mock \
 LAB_LOCAL_BKFLOW_URL=http://localhost:8000/ \
-LAB_SCENARIOS='{"space_id":"14","scenarios":{"shared_view":{"label":"公共流程（只读）","kind":"template_view","resources":{"*":"13"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":true},"shared_edit":{"label":"公共流程（编辑）","kind":"template_edit","resources":{"*":"13"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":false},"draft_view":{"label":"仅草稿流程（管理员）","kind":"template_view","resources":{"*":"14"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":true}}}' \
+LAB_SCENARIOS='{"space_id":"14","scenarios":{"shared_view":{"label":"公共流程 S","kind":"template_view","resources":{"*":"13"},"allowed_tenants":["system"],"allowed_roles":["space_admin","editor","viewer"],"sdk":true},"shared_flow_12":{"label":"公共流程（系统公共流程）","kind":"template_view","resources":{"*":"12"},"allowed_tenants":["system"],"allowed_roles":["space_admin","editor","viewer"],"sdk":true},"copy_view":{"label":"公共流程 Copy S","kind":"template_view","resources":{"*":"15"},"allowed_tenants":["system"],"allowed_roles":["space_admin","editor","viewer"],"sdk":true},"draft_view":{"label":"仅草稿流程 D","kind":"template_view","resources":{"*":"14"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":true},"shared_edit":{"label":"公共流程 S（编辑）","kind":"template_edit","resources":{"*":"13"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":false}}}' \
 python manage.py runserver 127.0.0.1:8765 --noreload
 ```
 
-打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”点击“公共流程（只读）”。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
+打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”，在“选择流程”下拉框或场景按钮中选择任意已授权流程（本示例包含模板 12/13/14/15 共 5 个场景）。多个流程可随时切换，但同一时刻只保留一个 iframe，避免同一站点下 BKFlow 的资源票据 Cookie 互相覆盖。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
 
 最近一次本地验证结果（2026-12-25）：
 
