@@ -66,7 +66,7 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 最近一次本地验证结果（2026-12-25）：
 
 - `python manage.py check`：`System check identified no issues (0 silenced).`
-- `python manage.py test tests -v 1`：**Ran 53 tests ... OK**（全部离线，无真实平台访问）
+- `python manage.py test tests -v 1`：**Ran 56 tests ... OK**（全部离线，无真实平台访问）
 - 本地 HTTP 冒烟：`/healthz` 200、`/readyz` 200（mode=mock）、模拟登录 302、首页 200、`/api/me/` 200（tenant=canway，脱敏用户）、`/api/scenarios/` 200、嵌入表单 POST 303 到 `/mock/template/view/901/?space_id=900&token=...`、模拟画布 200 且不回显票据、SDK 对照 200（901 / 1.0.2 / published=true）、未授权场景 403（`tenant_not_allowed`）、报告 3 条且无 32 位票据泄露。
 
 ## 2. 运行模式与安全隔离
@@ -84,7 +84,7 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 - 身份、租户、角色全部由服务端会话/登录中间件与配置的测试名单决定；租户不匹配、禁用、租户缺失、名单外用户一律拒绝且签发调用次数为 0。
 - 签发响应必须通过 HTTP 200、`result=true`、`code` 为 `0` 或 `"0"`、本人、空间、资源、非空票据、未过期等校验，任一失败不导航。
 - 票据与凭据仅存在于服务端内存与必要的协议传递中：不进入响应正文（重定向 Location 按 BKFlow 现有协议携带票据）、不进入日志、不进入验收记录。
-- 所有应用响应带 `Cache-Control: no-store`（静态资源除外）与 `Referrer-Policy: no-referrer`；CSP `frame-src` / `form-action` 仅允许本应用与配置的 BKFlow 来源。
+- 所有应用响应带 `Cache-Control: no-store`（静态资源除外）；登录页与主页（承载同源表单提交）使用 `Referrer-Policy: same-origin`（仍不向跨站泄露 Referer，且避免 Chrome 把表单 Origin 变成 `null` 触发 CSRF 拒绝），API、错误页与 303 跳转响应保持 `Referrer-Policy: no-referrer`；CSP `frame-src` / `form-action` 仅允许本应用与配置的 BKFlow 来源。
 - 切换场景、重新申请、关闭画布时前端销毁旧 iframe 并创建新 iframe；每次请求后端都重新鉴权与签发。
 
 ## 3. 功能与接口

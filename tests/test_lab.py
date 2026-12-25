@@ -772,3 +772,35 @@ class LocalBkflowOverrideTests(LabTestMixin, TestCase):
         resp = self.client.get("/readyz")
         self.assertEqual(resp.status_code, 503)
         self.assertIn("bkflow_site_url_invalid", resp.json()["reasons"])
+
+
+class ReferrerPolicyAndCsrfOriginTests(LabTestMixin, TestCase):
+    """表单页面需允许浏览器发送真实 Origin，其他响应保持 no-referrer。"""
+
+    def test_form_pages_use_same_origin_referrer_policy(self) -> None:
+        """登录页与主页应为 same-origin，避免 Chrome 提交表单时 Origin 变成 null。"""
+        login_page = self.client.get("/mock/login/")
+        self.assertEqual(login_page["Referrer-Policy"], "same-origin")
+        client = self.login(Client(), "canway_alice")
+        index = client.get("/")
+        self.assertEqual(index["Referrer-Policy"], "same-origin")
+
+    def test_api_and_redirect_responses_keep_no_referrer(self) -> None:
+        """API、错误页与 303 跳转响应继续保持 no-referrer。"""
+        client = self.login(Client(), "canway_alice")
+        api = client.get("/api/me/")
+        self.assertEqual(api["Referrer-Policy"], "no-referrer")
+        embed = self.post_embed(client, "shared_view")
+        self.assertEqual(embed["Referrer-Policy"], "no-referrer")
+
+    def test_csrf_accepts_same_origin_origin_header(self) -> None:
+        """携带真实同源 Origin 的表单提交应通过 CSRF 校验。"""
+        client = Client(enforce_csrf_checks=True)
+        client.get("/mock/login/")
+        csrf_token = client.cookies["csrftoken"].value
+        resp = client.post(
+            "/mock/login/submit/",
+            {"mock_user": "canway_alice", "csrfmiddlewaretoken": csrf_token},
+            HTTP_ORIGIN="http://testserver",
+        )
+        self.assertEqual(resp.status_code, 302)
