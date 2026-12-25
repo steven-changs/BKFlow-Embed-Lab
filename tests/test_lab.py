@@ -804,3 +804,128 @@ class ReferrerPolicyAndCsrfOriginTests(LabTestMixin, TestCase):
             HTTP_ORIGIN="http://testserver",
         )
         self.assertEqual(resp.status_code, 302)
+
+
+class TokenApplyAndLaunchTests(LabTestMixin, TestCase):
+    """显式两步：先申请 Token（只返回脱敏元数据），再加载画布且不自动重新申请。"""
+
+    def post_token_apply(self, client: Client, scenario: str, **extra):
+        payload = {"scenario": scenario}
+        payload.update(extra)
+        return client.post("/api/token/apply/", payload, content_type="application/json")
+
+    def post_launch(self, client: Client, scenario: str, as_json: bool = True):
+        headers = {"HTTP_ACCEPT": "application/json"} if as_json else {}
+        return client.post("/api/embed-launch/", {"scenario": scenario}, **headers)
+
+    def test_token_apply_returns_masked_metadata_only(self) -> None:
+        """申请 Token 只返回脱敏元数据，响应与验收记录不含原始票据。"""
+        client = self.login(Client(), "canway_alice")
+        resp = self.post_token_apply(client, "shared_view")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        grant = data["grant"]
+        self.assertEqual(grant["resource_id"], "901")
+        self.assertEqual(grant["permission_type"], "VIEW")
+        self.assertEqual(grant["space_id"], "900")
+        self.assertIn("有效期", grant["token_hint"] + "有效期")
+        self.assertEqual(grant["token_hint"], "票据内容已隐藏")
+        self.assertEqual(grant["token_length"], 32)
+        self.assertEqual(len(self.gateway().calls), 1)
+        stored = client.session.get("lab_grants")
+        raw_token = next(iter(stored.values()))["token"]
+        body = resp.content.decode("utf-8")
+        self.assertNotIn(raw_token, body)
+        report = client.get("/api/report/").content.decode("utf-8")
+        self.assertNotIn(raw_token, report)
+        items = client.get("/api/report/").json()["items"]
+        self.assertEqual(items[-1]["entry"], "token")
+        self.assertEqual(items[-1]["result"], "ok")
+
+    def test_launch_without_token_rejected_without_gateway_call(self) -> None:
+        """未申请 Token 直接加载画布应被拒绝，且不调用网关。"""
+        client = self.login(Client(), "canway_alice")
+        resp = self.post_launch(client, "shared_view")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.json()["category"], "token_not_applied")
+        self.assertNotIn("Location", resp)
+        self.assertEqual(self.gateway().calls, [])
+
+    def test_apply_then_launch_reuses_token_without_reapply(self) -> None:
+        """申请后加载画布应复用已申请 Token，不再次调用网关签发。"""
+        client = self.login(Client(), "canway_alice")
+        self.assertEqual(self.post_token_apply(client, "shared_view").status_code, 200)
+        stored = next(iter(client.session.get("lab_grants").values()))
+        self.assertEqual(len(self.gateway().calls), 1)
+
+        resp = self.post_launch(client, "shared_view")
+        self.assertEqual(resp.status_code, 303)
+        location = urlparse(resp["Location"])
+        self.assertIn("/mock/template/view/901/", location.path)
+        self.assertEqual(parse_qs(location.query)["token"], [stored["token"]])
+        self.assertEqual(len(self.gateway().calls), 1)
+        self.assertIn("no-store", resp["Cache-Control"])
+        self.assertEqual(resp["Referrer-Policy"], "no-referrer")
+
+        again = self.post_launch(client, "shared_view")
+        self.assertEqual(again.status_code, 303)
+        self.assertEqual(len(self.gateway().calls), 1)
+
+    def test_launch_with_expired_grant_rejected(self) -> None:
+        """已过期 Token 加载应被拒绝并清理记录，之后需重新申请。"""
+        client = self.login(Client(), "canway_alice")
+        self.post_token_apply(client, "shared_view")
+        session = client.session
+        grants = session["lab_grants"]
+        for value in grants.values():
+            value["expires_at"] = "2020-01-01T00:00:00+00:00"
+        session["lab_grants"] = grants
+        session.save()
+
+        resp = self.post_launch(client, "shared_view")
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["category"], "token_expired")
+        self.assertNotIn("Location", resp)
+        self.assertEqual(client.session.get("lab_grants"), {})
+        retry = self.post_launch(client, "shared_view")
+        self.assertEqual(retry.status_code, 409)
+        self.assertEqual(retry.json()["category"], "token_not_applied")
+
+    def test_launch_identity_or_scenario_mismatch_rejected(self) -> None:
+        """Token 不能跨用户/租户或跨场景复用。"""
+        client = self.login(Client(), "canway_alice")
+        self.post_token_apply(client, "shared_view")
+        session = client.session
+        session[MOCK_SESSION_KEY] = "zhongjin_alice"
+        session.save()
+        other_identity = self.post_launch(client, "shared_view")
+        self.assertEqual(other_identity.status_code, 409)
+        self.assertEqual(other_identity.json()["category"], "token_not_applied")
+
+        editor = self.login(Client(), "canway_editor")
+        self.assertEqual(self.post_token_apply(editor, "private_edit").status_code, 200)
+        other_scenario = self.post_launch(editor, "shared_view")
+        self.assertEqual(other_scenario.status_code, 409)
+        self.assertEqual(other_scenario.json()["category"], "token_not_applied")
+
+    def test_launch_does_not_reapply_even_if_gateway_fails(self) -> None:
+        """加载画布只使用已申请 Token，网关后续故障不影响本次跳转且不会重试签发。"""
+        client = self.login(Client(), "canway_alice")
+        self.post_token_apply(client, "shared_view")
+        self.gateway().set_failure("result_false", "gateway")
+        resp = self.post_launch(client, "shared_view")
+        self.assertEqual(resp.status_code, 303)
+        self.assertEqual(len(self.gateway().calls), 1)
+
+    def test_token_apply_policy_denials_call_no_gateway(self) -> None:
+        """未授权场景的 Token 申请应在业务策略层拒绝且不调用网关。"""
+        client = self.login(Client(), "canway_alice")
+        resp = self.post_token_apply(client, "draft_view")
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn(resp.json()["category"], ("tenant_not_allowed", "role_not_allowed"))
+        outsider = self.login(Client(), "outsider")
+        denied = self.post_token_apply(outsider, "shared_view")
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.json()["category"], "user_not_allowed")
+        self.assertEqual(self.gateway().calls, [])

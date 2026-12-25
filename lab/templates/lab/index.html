@@ -12,6 +12,8 @@
      data-mock="{{ is_mock|yesno:'true,false' }}"
      data-me-url="/api/me/"
      data-scenarios-url="/api/scenarios/"
+     data-token-apply-url="/api/token/apply/"
+     data-launch-url="/api/embed-launch/"
      data-embed-url="/api/embed-ticket/"
      data-sdk-url="/api/sdk-check/"
      data-report-url="/api/report/"
@@ -52,8 +54,8 @@
         <div class="card">
           <h2>验收说明</h2>
           <ul class="plain-list">
-            <li>iframe 画布使用带 CSRF 的表单 POST 提交，由后端完成授权、票据申请后 303 跳转至固定 BKFlow 路由。</li>
-            <li>切换场景、重新申请或关闭画布时，会销毁旧 iframe 并创建新 iframe，避免旧票据或旧画布残留。</li>
+            <li>iframe 画布需先选择流程并点击“申请 Token”；页面只显示脱敏签发信息，原始票据保存在服务端会话中，点击“加载画布”后由后端 303 跳转至固定 BKFlow 路由，不会自动重新申请。</li>
+            <li>切换流程、关闭画布或 Token 过期后需重新申请；每次加载都会销毁旧 iframe 并创建新 iframe，避免旧画布残留。</li>
             <li>iframe 的 load 事件仅标记“已导航”，不代表画布内容已通过验收，请人工核对版本与节点。</li>
             <li>SDK 接口对照由后端独立调用，与 iframe 结果分开记录、分别验收。</li>
           </ul>
@@ -71,11 +73,13 @@
             <select id="canvas-select" disabled></select>
           </label>
           <div class="toolbar-actions">
-            <button type="button" class="btn" id="canvas-reload" disabled>重新加载</button>
+            <button type="button" class="btn" id="token-apply" disabled>申请 Token</button>
+            <button type="button" class="btn btn-primary" id="canvas-load" disabled>加载画布</button>
             <button type="button" class="btn btn-ghost" id="canvas-close" disabled>关闭画布</button>
           </div>
         </div>
-        <div class="status-line" id="canvas-status">请选择一个已授权场景加载画布。</div>
+        <div class="token-state" id="token-state">请选择流程后点击“申请 Token”。</div>
+        <div class="status-line" id="canvas-status">请先选择流程并申请 Token，再加载画布。</div>
         <div class="canvas-host" id="canvas-host">
           <div class="empty-state">尚未加载画布</div>
         </div>
@@ -160,7 +164,7 @@
     </aside>
   </div>
 
-  <form id="embed-form" method="post" action="/api/embed-ticket/" target="canvas-frame" hidden>
+  <form id="embed-form" method="post" action="/api/embed-launch/" target="canvas-frame" hidden>
     {% csrf_token %}
     <input type="hidden" name="scenario" id="embed-scenario" value="">
   </form>

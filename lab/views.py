@@ -2,6 +2,7 @@
 
 import json
 import logging
+from datetime import datetime, timezone as dt_timezone
 from typing import Any
 
 from django.conf import settings
@@ -41,6 +42,8 @@ from lab.mock_data import (
 
 logger = logging.getLogger("lab")
 
+GRANTS_SESSION_KEY = "lab_grants"
+
 DEFAULT_MESSAGES = {
     "not_authenticated": "请先通过蓝鲸统一登录",
     "user_disabled": "当前用户已被禁用",
@@ -71,6 +74,9 @@ DEFAULT_MESSAGES = {
     "gateway_empty_token": "签发结果缺少有效票据",
     "gateway_config_missing": "真实网关配置尚未就绪",
     "gateway_config_invalid": "真实网关配置无效",
+    "token_not_applied": "请先为所选流程申请 Token",
+    "token_expired": "Token 已过期，请重新申请",
+    "grant_invalid": "已申请的 Token 与当前身份或场景不一致，请重新申请",
     "mock_mode_forbidden": "平台环境禁止使用本地模拟模式",
     "mode_invalid": "运行模式配置无效",
 }
@@ -464,6 +470,301 @@ def api_embed_ticket(request: HttpRequest) -> HttpResponse:
         detail="已签发并跳转固定画布路由，加载事件仅代表已导航，需人工核对画布",
     )
     logger.info("embed_ok scenario=%s tenant=%s trace=%s", resolved.key, identity.tenant_id, trace_id)
+    response = HttpResponseRedirect(embed_url)
+    response.status_code = 303
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def _grants_key(identity: Identity, scenario_key: str) -> str:
+    return f"{identity.tenant_id}|{identity.username}|{scenario_key}"
+
+
+def _prune_grants(raw: Any) -> dict:
+    """清理过期或结构异常的已申请 Token 记录。"""
+    now = datetime.now(dt_timezone.utc)
+    cleaned: dict = {}
+    if not isinstance(raw, dict):
+        return cleaned
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, dict):
+            continue
+        expires_at = value.get("expires_at")
+        try:
+            parsed = datetime.fromisoformat(str(expires_at))
+        except (TypeError, ValueError):
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt_timezone.utc)
+        if parsed > now and isinstance(value.get("token"), str):
+            cleaned[key] = value
+    return cleaned
+
+
+def _lookup_grant(request: HttpRequest, identity: Identity, scenario_key: str) -> tuple[dict | None, bool]:
+    """读取当前身份与场景对应的已申请 Token，区分未申请与已过期。"""
+    raw = request.session.get(GRANTS_SESSION_KEY)
+    if not isinstance(raw, dict):
+        return None, False
+    key = _grants_key(identity, scenario_key)
+    stored = raw.get(key)
+    if not isinstance(stored, dict) or not isinstance(stored.get("token"), str):
+        return None, False
+    expires_at = stored.get("expires_at")
+    try:
+        parsed = datetime.fromisoformat(str(expires_at))
+    except (TypeError, ValueError):
+        raw.pop(key, None)
+        request.session[GRANTS_SESSION_KEY] = raw
+        request.session.modified = True
+        return None, True
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt_timezone.utc)
+    if parsed <= datetime.now(dt_timezone.utc):
+        raw.pop(key, None)
+        request.session[GRANTS_SESSION_KEY] = raw
+        request.session.modified = True
+        return None, True
+    return stored, False
+
+
+def _grant_public_payload(resolved: policy.ResolvedScenario, stored: dict, trace_id: str) -> dict:
+    """返回给页面的脱敏签发结果，绝不包含票据内容。"""
+    return {
+        "scenario": resolved.key,
+        "label": resolved.label,
+        "resource_type": resolved.resource_type,
+        "resource_id": resolved.resource_id,
+        "permission_type": resolved.permission_type,
+        "space_id": resolved.space_id,
+        "expires_at": stored["expires_at"],
+        "token_hint": "票据内容已隐藏",
+        "token_length": len(stored["token"]),
+        "trace_id": trace_id,
+    }
+
+
+def api_token_apply(request: HttpRequest) -> HttpResponse:
+    """显式申请资源 Token：仅返回脱敏元数据，原始票据保存在服务端会话。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    summary = _identity_summary(identity)
+    try:
+        scenario_key = _parse_scenario_body(request)
+    except RequestError as exc:
+        append_report(
+            request,
+            scenario="unknown",
+            entry="token",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    try:
+        resolved = policy.authorize(identity, scenario_key)
+    except policy.PolicyError as exc:
+        append_report(
+            request,
+            scenario=scenario_key,
+            entry="token",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    try:
+        credential = get_user_credential(request, identity)
+        grant = get_gateway().apply_token(
+            resolved,
+            tenant_id=identity.tenant_id,
+            username=identity.username,
+            user_token=credential,
+        )
+    except IdentityError as exc:
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="token",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="token",
+            identity_summary=summary,
+            result="error",
+            category=exc.category,
+            http_status=exc.http_status,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    grants = _prune_grants(request.session.get(GRANTS_SESSION_KEY))
+    stored = {
+        "token": grant.token,
+        "expires_at": grant.expires_at.astimezone(dt_timezone.utc).isoformat(timespec="seconds"),
+        "resource_type": grant.resource_type,
+        "resource_id": grant.resource_id,
+        "permission_type": grant.permission_type,
+        "space_id": grant.space_id,
+        "owner": f"{identity.tenant_id}|{identity.username}",
+    }
+    grants[_grants_key(identity, resolved.key)] = stored
+    request.session[GRANTS_SESSION_KEY] = dict(list(grants.items())[-20:])
+    request.session.modified = True
+
+    append_report(
+        request,
+        scenario=resolved.key,
+        entry="token",
+        identity_summary=summary,
+        result="ok",
+        http_status=200,
+        trace_id=trace_id,
+        detail=f"已申请 Token，权限 {resolved.permission_type}，内容已隐藏",
+    )
+    logger.info("token_apply_ok scenario=%s tenant=%s trace=%s", resolved.key, identity.tenant_id, trace_id)
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "grant": _grant_public_payload(resolved, stored, trace_id),
+        }
+    )
+
+
+def api_embed_launch(request: HttpRequest) -> HttpResponse:
+    """使用已申请的 Token 303 跳转到固定画布路由，不会自动重新申请。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    summary = _identity_summary(identity)
+    try:
+        scenario_key = _parse_scenario_body(request)
+    except RequestError as exc:
+        append_report(
+            request,
+            scenario="unknown",
+            entry="iframe",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    try:
+        resolved = policy.authorize(identity, scenario_key)
+    except policy.PolicyError as exc:
+        append_report(
+            request,
+            scenario=scenario_key,
+            entry="iframe",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    stored, was_expired = _lookup_grant(request, identity, resolved.key)
+    if not isinstance(stored, dict):
+        category = "token_expired" if was_expired else "token_not_applied"
+        status_code = 403 if was_expired else 409
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="iframe",
+            identity_summary=summary,
+            result="denied",
+            category=category,
+            trace_id=trace_id,
+        )
+        return _error_response(
+            request,
+            category=category,
+            status=status_code,
+            trace_id=trace_id,
+        )
+
+    owner_ok = (
+        stored.get("owner") == f"{identity.tenant_id}|{identity.username}"
+        and stored.get("resource_type") == resolved.resource_type
+        and str(stored.get("resource_id")) == resolved.resource_id
+        and stored.get("permission_type") == resolved.permission_type
+        and str(stored.get("space_id")) == resolved.space_id
+    )
+    if not owner_ok:
+        current_grants = request.session.get(GRANTS_SESSION_KEY)
+        if isinstance(current_grants, dict):
+            current_grants.pop(_grants_key(identity, resolved.key), None)
+            request.session[GRANTS_SESSION_KEY] = current_grants
+            request.session.modified = True
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="iframe",
+            identity_summary=summary,
+            result="denied",
+            category="grant_invalid",
+            trace_id=trace_id,
+        )
+        return _error_response(request, category="grant_invalid", status=403, trace_id=trace_id)
+
+    try:
+        embed_url = build_embed_url(request, resolved, stored["token"])
+    except EmbedError as exc:
+        current_grants = request.session.get(GRANTS_SESSION_KEY)
+        if isinstance(current_grants, dict):
+            current_grants.pop(_grants_key(identity, resolved.key), None)
+            request.session[GRANTS_SESSION_KEY] = current_grants
+            request.session.modified = True
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="iframe",
+            identity_summary=summary,
+            result="error",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    append_report(
+        request,
+        scenario=resolved.key,
+        entry="iframe",
+        identity_summary=summary,
+        result="ok",
+        http_status=303,
+        trace_id=trace_id,
+        detail="使用已申请 Token 跳转固定画布路由（未重新申请）",
+    )
+    logger.info("embed_launch_ok scenario=%s tenant=%s trace=%s", resolved.key, identity.tenant_id, trace_id)
     response = HttpResponseRedirect(embed_url)
     response.status_code = 303
     response["Cache-Control"] = "no-store"

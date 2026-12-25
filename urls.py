@@ -15,6 +15,8 @@ urlpatterns = [
     path("api/me/", views.api_me, name="lab_api_me"),
     path("api/scenarios/", views.api_scenarios, name="lab_api_scenarios"),
     path("api/embed-ticket/", views.api_embed_ticket, name="lab_api_embed_ticket"),
+    path("api/token/apply/", views.api_token_apply, name="lab_api_token_apply"),
+    path("api/embed-launch/", views.api_embed_launch, name="lab_api_embed_launch"),
     path("api/sdk-check/", views.api_sdk_check, name="lab_api_sdk_check"),
     path("api/report/", views.api_report, name="lab_api_report"),
 ]

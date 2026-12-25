@@ -11,6 +11,8 @@
     mock: root.dataset.mock === "true",
     meUrl: root.dataset.meUrl,
     scenariosUrl: root.dataset.scenariosUrl,
+    tokenApplyUrl: root.dataset.tokenApplyUrl,
+    launchUrl: root.dataset.launchUrl,
     embedUrl: root.dataset.embedUrl,
     sdkUrl: root.dataset.sdkUrl,
     reportUrl: root.dataset.reportUrl,
@@ -22,6 +24,8 @@
     scenarios: [],
     report: [],
     currentScenario: null,
+    grant: null,
+    canvasLoaded: false,
     iframeSeq: 0,
     activeView: "overview",
   };
@@ -232,25 +236,140 @@
     }
   }
 
+  function syncCanvasButtons() {
+    var tokenApply = byId("token-apply");
+    var canvasLoad = byId("canvas-load");
+    var canvasClose = byId("canvas-close");
+    if (tokenApply) {
+      tokenApply.disabled = !state.currentScenario;
+    }
+    if (canvasLoad) {
+      canvasLoad.disabled = !(state.currentScenario && state.grant);
+    }
+    if (canvasClose) {
+      canvasClose.disabled = !state.canvasLoaded;
+    }
+  }
+
+  function setTokenState(text, kind) {
+    var node = byId("token-state");
+    if (!node) {
+      return;
+    }
+    node.textContent = text;
+    node.classList.toggle("is-ok", kind === "ok");
+    node.classList.toggle("is-error", kind === "error");
+  }
+
+  function renderGrantState() {
+    var grant = state.grant;
+    if (!grant) {
+      setTokenState(
+        state.currentScenario ? "尚未申请 Token，请点击“申请 Token”。" : "请选择流程后点击“申请 Token”。",
+        ""
+      );
+      return;
+    }
+    setTokenState(
+      "Token 已签发：" + grant.label + "（资源 " + grant.resource_id + " · " + grant.permission_type + "），" +
+        "有效期至 " + grant.expires_at + "（UTC），" + grant.token_hint + "（" + grant.token_length + " 位），追踪号 " +
+        (grant.trace_id || "-"),
+      "ok"
+    );
+  }
+
+  function resetFlowSelection(message) {
+    state.currentScenario = null;
+    state.grant = null;
+    state.canvasLoaded = false;
+    destroyCanvas();
+    var host = byId("canvas-host");
+    if (host) {
+      host.appendChild(emptyState(message || "尚未选择流程"));
+    }
+    setActiveScenarioButton(null);
+    setCanvasStatus("请先选择流程并申请 Token，再加载画布。");
+    setTokenState("请选择流程后点击“申请 Token”。", "");
+    syncCanvasButtons();
+  }
+
+  function selectFlow(scenario) {
+    state.currentScenario = scenario;
+    state.grant = null;
+    state.canvasLoaded = false;
+    destroyCanvas();
+    var host = byId("canvas-host");
+    if (host) {
+      host.appendChild(emptyState("已选择流程「" + scenario.label + "」，请点击“申请 Token”"));
+    }
+    setActiveScenarioButton(scenario.scenario);
+    setCanvasStatus("已选择流程「" + scenario.label + "」，请先点击“申请 Token”，再加载画布。");
+    renderGrantState();
+    syncCanvasButtons();
+  }
+
   function closeCanvas() {
     state.currentScenario = null;
+    state.grant = null;
+    state.canvasLoaded = false;
     destroyCanvas();
     var host = byId("canvas-host");
     if (host) {
       host.appendChild(emptyState("画布已关闭"));
     }
-    setCanvasStatus("画布已关闭，旧 iframe 已销毁。");
+    setCanvasStatus("画布已关闭，旧 iframe 已销毁；重新加载需重新选择流程并申请 Token。");
+    setTokenState("画布已关闭，请选择流程后重新申请 Token。", "");
     setActiveScenarioButton(null);
-    byId("canvas-reload").disabled = true;
-    byId("canvas-close").disabled = true;
+    syncCanvasButtons();
   }
 
-  function loadCanvas(scenario) {
-    var host = byId("canvas-host");
-    if (!host || !embedForm) {
+  async function applyToken() {
+    var scenario = state.currentScenario;
+    if (!scenario) {
       return;
     }
-    state.currentScenario = scenario;
+    var tokenApply = byId("token-apply");
+    if (tokenApply) {
+      tokenApply.disabled = true;
+    }
+    setTokenState("正在申请 Token…", "");
+    var result = await apiJson(cfg.tokenApplyUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-CSRFToken": csrfToken,
+      },
+      body: JSON.stringify({ scenario: scenario.scenario }),
+    });
+    if (result.status === 200 && result.data && result.data.ok === true) {
+      state.grant = result.data.grant;
+      renderGrantState();
+      setCanvasStatus("Token 已申请，请点击“加载画布”。");
+    } else {
+      state.grant = null;
+      setTokenState(
+        "Token 申请失败：" + ((result.data && result.data.category) || result.status) + " · 追踪号 " +
+          ((result.data && result.data.trace_id) || "-"),
+        "error"
+      );
+      setCanvasStatus("Token 申请未完成，请查看脱敏诊断记录。");
+    }
+    syncCanvasButtons();
+    loadReport();
+  }
+
+  function loadCanvas() {
+    var scenario = state.currentScenario;
+    var host = byId("canvas-host");
+    if (!host || !embedForm || !scenario) {
+      return;
+    }
+    if (!state.grant) {
+      setCanvasStatus("请先点击“申请 Token”。");
+      return;
+    }
+    state.canvasLoaded = true;
     destroyCanvas();
     var seq = ++state.iframeSeq;
     var frameName = "canvas-frame-" + seq;
@@ -269,12 +388,11 @@
     });
     host.appendChild(iframe);
 
+    embedForm.action = cfg.launchUrl;
     embedForm.target = frameName;
     embedScenarioInput.value = scenario.scenario;
-    setActiveScenarioButton(scenario.scenario);
-    byId("canvas-reload").disabled = false;
     byId("canvas-close").disabled = false;
-    setCanvasStatus("已提交场景「" + scenario.label + "」，正在申请票据并跳转…");
+    setCanvasStatus("正在使用已申请 Token 加载画布（不会重新申请）…");
     embedForm.submit();
     window.setTimeout(loadReport, 900);
   }
@@ -290,6 +408,7 @@
       emptyOption.value = "";
       select.appendChild(emptyOption);
       select.disabled = true;
+      syncCanvasButtons();
       return;
     }
     var placeholder = make("option", "", "请选择流程（已授权 " + state.scenarios.length + " 个）");
@@ -306,6 +425,7 @@
     });
     select.disabled = false;
     select.value = state.currentScenario ? state.currentScenario.scenario : "";
+    syncCanvasButtons();
   }
 
   /* ---------- SDK 对照 ---------- */
@@ -555,6 +675,7 @@
     renderPolicy();
     renderCanvasScenarios();
     renderSdkOptions();
+    resetFlowSelection("尚未选择流程");
     return true;
   }
 
@@ -565,23 +686,21 @@
       });
     });
 
-    byId("canvas-reload").addEventListener("click", function () {
-      if (state.currentScenario) {
-        loadCanvas(state.currentScenario);
-      }
-    });
+    byId("token-apply").addEventListener("click", applyToken);
+    byId("canvas-load").addEventListener("click", loadCanvas);
     var canvasSelect = byId("canvas-select");
     if (canvasSelect) {
       canvasSelect.addEventListener("change", function () {
         var key = canvasSelect.value;
         if (!key) {
+          resetFlowSelection("尚未选择流程");
           return;
         }
         var scenario = state.scenarios.find(function (item) {
           return item.scenario === key;
         });
         if (scenario) {
-          loadCanvas(scenario);
+          selectFlow(scenario);
         }
       });
     }

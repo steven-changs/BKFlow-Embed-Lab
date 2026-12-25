@@ -8,7 +8,7 @@
 | 状态 | 项目 |
 | --- | --- |
 | 已开发 | 完整独立 Django + BlueApps 兼容 SaaS 源码、页面、模拟登录、模拟网关、部署文件与文档 |
-| 本地模拟通过 | 56 项离线自动化测试全部通过；本地 HTTP 冒烟流程通过 |
+| 本地模拟通过 | 63 项离线自动化测试全部通过；本地 HTTP 冒烟流程通过 |
 | 已部署 | **否**（未注册蓝鲸应用、未推送独立仓库、未配置流水线、未部署 PMC） |
 | PMC 实测通过 | **0 项**（所有 I01–I12 均未执行） |
 | 权限或环境阻塞 | 应用注册/全租户资格、独立仓库与流水线、网关 P0 权限、独立空间与测试资源、日志脱敏核查 |
@@ -21,7 +21,7 @@
 | 命令 | 结果 |
 | --- | --- |
 | `python manage.py check` | `System check identified no issues (0 silenced).` |
-| `python manage.py test tests -v 1` | `Ran 56 tests ... OK` · `OK` |
+| `python manage.py test tests -v 1` | `Ran 63 tests ... OK` · `OK` |
 | `python manage.py migrate --noinput` | 本地 SQLite 应用 sessions 迁移成功 |
 | `python manage.py collectstatic --noinput` | `2 static files copied` |
 | PMC 配置解析自检（dummy env，无真实请求） | `System check identified no issues`，中间件/登录跳转可加载；`/healthz` 200、`/readyz` 200（mock 配置）、未登录 `/` 302 到平台登录页 |
@@ -46,7 +46,7 @@
 
 ## 3. 离线自动化覆盖（L01–L07）
 
-测试文件：`tests/test_lab.py`（56 个测试方法，Django `TestCase`，不访问网络）。
+测试文件：`tests/test_lab.py`（63 个测试方法，Django `TestCase`，不访问网络）。
 
 | 编号 | 场景 | 状态 | 主要测试/证据 |
 | --- | --- | --- | --- |
@@ -88,9 +88,10 @@
   - BKFlow 页面响应无 `X-Frame-Options`、无 `CSP frame-ancestors` 阻断；
   - 无头 Chrome 实际加载：iframe 内成功渲染 BKFlow 画布页面（模板 S，开始 → 简单测试节点 → 结束），网络请求 `GET http://localhost:8000/template/view/13/` 返回 200，验收台脱敏记录为 `iframe / shared_view / ok`；
   - 截图临时文件：`C:/Users/12202/AppData/Local/Temp/bkflow-embed-lab-local-iframe.png`（仅本地验证，不含真实凭据）；
-  - 多流程切换：画布页提供“选择流程”下拉框与场景按钮，本地示例配置 5 个场景（模板 12/13/14/15）；切换到模板 12 后 iframe 渲染“全租户空间-system公共流程”画布（开始 → 消息展示 → 结束），脱敏记录为 `iframe / shared_flow_12 / ok`。
+  - 多流程切换：画布页提供“选择流程”下拉框，本地示例配置 5 个场景（模板 12/13/14/15）；切换到模板 12 后 iframe 渲染“全租户空间-system公共流程”画布（开始 → 消息展示 → 结束），脱敏记录为 `iframe / shared_flow_12 / ok`；
+  - 两步 Token 流程：浏览器实测“选择流程 → 申请 Token → 加载画布”：选择后加载画布按钮禁用；申请后仅显示脱敏签发信息（资源 13、VIEW、有效期、票据内容已隐藏 32 位、追踪号），页面无 32 位票据泄露；加载后 iframe 渲染模板 S 画布，脱敏记录依次为 `token / shared_view / ok` 与 `iframe / shared_view / ok`。
 - 边界说明：本地 BKFlow 因 `local_settings.py` 启用 FakeUser 管理员且豁免登录，模板接口在无真实 BKFlow Token 记录时也可读取；因此本联调**只证明 iframe 跨端口嵌入与画布渲染可行**，不证明 PMC 真实用户态票据签发、权限隔离或资源可见性通过。
-- 新增自动化覆盖：`LocalBkflowOverrideTests` 2 项（本地 BKFlow 地址拼接与 CSP 放行、非法本地地址导致就绪失败）、`ReferrerPolicyAndCsrfOriginTests` 3 项（表单页面 same-origin、API/跳转 no-referrer、同源 Origin 通过 CSRF）；测试总数更新为 56 项，全部通过。
+- 新增自动化覆盖：`LocalBkflowOverrideTests` 2 项（本地 BKFlow 地址拼接与 CSP 放行、非法本地地址导致就绪失败）、`ReferrerPolicyAndCsrfOriginTests` 3 项（表单页面 same-origin、API/跳转 no-referrer、同源 Origin 通过 CSRF）、`TokenApplyAndLaunchTests` 7 项（脱敏签发元数据且不回显原始票据、未申请拒绝、复用已申请 Token 不重复签发、过期/身份或场景不匹配拒绝、网关故障不重试签发）；测试总数更新为 63 项，全部通过。
 - 修复记录：初版对登录页/主页也返回 `Referrer-Policy: no-referrer`，Chrome 提交表单时发送 `Origin: null` 被 Django CSRF 来源校验拒绝（`Origin checking failed - null`）。已将承载表单的页面改为 `Referrer-Policy: same-origin`，API/跳转/错误页仍为 `no-referrer`；真实浏览器行为（不篡改 Origin）复验登录与 iframe 画布渲染通过。
 
 ## 7. 本地复现方式

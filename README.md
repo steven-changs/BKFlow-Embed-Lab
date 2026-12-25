@@ -61,12 +61,12 @@ LAB_SCENARIOS='{"space_id":"14","scenarios":{"shared_view":{"label":"公共流�
 python manage.py runserver 127.0.0.1:8765 --noreload
 ```
 
-打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”，在“选择流程”下拉框中选择任意已授权流程（本示例包含模板 12/13/14/15 共 5 个场景）。多个流程可随时切换，但同一时刻只保留一个 iframe，避免同一站点下 BKFlow 的资源票据 Cookie 互相覆盖。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
+打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”，依次操作：选择流程 → 点击“申请 Token”（页面只显示脱敏签发信息）→ 点击“加载画布”（复用已申请 Token 并以 303 加载 iframe）。本示例包含模板 12/13/14/15 共 5 个场景；切换流程、关闭画布或 Token 过期后需重新申请。同一时刻只保留一个 iframe，避免同一站点下 BKFlow 的资源票据 Cookie 互相覆盖。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
 
 最近一次本地验证结果（2026-12-25）：
 
 - `python manage.py check`：`System check identified no issues (0 silenced).`
-- `python manage.py test tests -v 1`：**Ran 56 tests ... OK**（全部离线，无真实平台访问）
+- `python manage.py test tests -v 1`：**Ran 63 tests ... OK**（全部离线，无真实平台访问）
 - 本地 HTTP 冒烟：`/healthz` 200、`/readyz` 200（mode=mock）、模拟登录 302、首页 200、`/api/me/` 200（tenant=canway，脱敏用户）、`/api/scenarios/` 200、嵌入表单 POST 303 到 `/mock/template/view/901/?space_id=900&token=...`、模拟画布 200 且不回显票据、SDK 对照 200（901 / 1.0.2 / published=true）、未授权场景 403（`tenant_not_allowed`）、报告 3 条且无 32 位票据泄露。
 
 ## 2. 运行模式与安全隔离
@@ -98,7 +98,9 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 | `/` | GET | 验收台主页面 |
 | `/api/me/` | GET | 脱敏身份、可信租户、角色、功能开关、环境就绪状态 |
 | `/api/scenarios/` | GET | 当前身份已授权的场景别名、资源与允许动作 |
-| `/api/embed-ticket/` | POST | CSRF 保护；只接受 `scenario`；授权通过后调用 `POST /space/{G}/apply_token/`，返回 **303** 到固定 BKFlow 路由 |
+| `/api/token/apply/` | POST | CSRF 保护；只接受 `scenario`；显式申请 Token，仅返回脱敏元数据（资源/权限/有效期/隐藏提示/追踪号），原始票据保存在服务端会话 |
+| `/api/embed-launch/` | POST | CSRF 保护；使用已申请的 Token 返回 **303** 到固定 BKFlow 路由，不会自动重新申请；未申请/过期/身份或场景不匹配分别拒绝（`token_not_applied`/`token_expired`/`grant_invalid`） |
+| `/api/embed-ticket/` | POST | 兼容入口：一次完成授权、申请并 303 跳转（本地脚本与回归测试使用） |
 | `/api/sdk-check/` | POST | CSRF 保护；只接受 `scenario`；独立签发并调用 SDK 只读接口，返回脱敏核对字段 |
 | `/api/report/` | GET/POST | 导出当前会话脱敏记录 / 更新人工确认结论（`passed`/`failed`/`blocked`/`skipped`/`pending`） |
 | `/logout/` | GET | 清理本应用会话（不回退、不删除 BKFlow Cookie） |
