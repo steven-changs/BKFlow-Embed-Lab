@@ -179,6 +179,8 @@ BKFlow-Embed-Lab/
 
 ## 6. 部署与平台操作
 
+Git 上传、流水线打包与部署流程分析见 `docs/ci-packaging.md`（含 Git 推送步骤、PaaS buildpack / CI 打包两种流程、流水线阶段与示例）。
+
 步骤、平台待办与需要人工确认的操作见：
 
 - `docs/deployment.md`：环境变量、构建流水线建议、启动/健康检查、回退恢复
@@ -188,6 +190,7 @@ BKFlow-Embed-Lab/
 - `docs/test-report.md`：已执行/未执行状态与证据
 - `docs/acceptance-fill-15.md`：15 号验收回填表（真实结果与缺口）
 - `docs/blockers.md`：问题与阻塞事项清单
+- `docs/ci-packaging.md`：Git 仓库上传、流水线打包、部署与回退流程分析
 
 ## 7. 设计边界与已知限制
 
