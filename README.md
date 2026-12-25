@@ -17,10 +17,10 @@
 cd D:/program/project/BAK1/BKFlow-Embed-Lab
 python -m pip install -r requirements.txt
 python manage.py migrate
-python manage.py runserver 127.0.0.1:8000
+python manage.py runserver 127.0.0.1:8765
 ```
 
-浏览器打开 `http://127.0.0.1:8000/mock/login/`，选择预置测试身份进入验收台。
+浏览器打开 `http://127.0.0.1:8765/mock/login/`，选择预置测试身份进入验收台。
 
 常用本地检查：
 
@@ -28,14 +28,45 @@ python manage.py runserver 127.0.0.1:8000
 python manage.py check
 python manage.py test tests -v 1
 python manage.py collectstatic --noinput
-curl http://127.0.0.1:8000/healthz
-curl http://127.0.0.1:8000/readyz
+curl http://127.0.0.1:8765/healthz
+curl http://127.0.0.1:8765/readyz
 ```
+
+### 本地与 BKFlow 联调（iframe 嵌入验证）
+
+BKFlow 本地开发默认端口：Interface `8000`、Engine `8001`、前端开发服务器 `9007`（HTTPS）。为避开冲突，验收台本地固定使用 `8765`：
+
+| 服务 | 端口 | 访问地址 |
+| --- | --- | --- |
+| BKFlow Interface（含本地构建前端） | 8000 | http://localhost:8000/ |
+| BKFlow Engine（如需启动） | 8001 | - |
+| BKFlow 前端 dev server（可选，HTTPS） | 9007 | https://localhost:9007/ |
+| BKFlow 画布验收台（本项目） | **8765** | http://127.0.0.1:8765/mock/login/ |
+
+启动 BKFlow 本地 Interface（在 BKFlow 目录，使用其自身环境，不在本文档修改 BKFlow 代码）：
+
+```bash
+cd D:/program/project/BAK1/BKFlow
+"D:/program/env/bkflow_env_py311/Scripts/python.exe" -c "from env_loader import load_service_env; load_service_env('interface'); import sys, runpy; sys.argv=['manage.py','runserver','0.0.0.0:8000','--noreload']; runpy.run_path('manage.py', run_name='__main__')"
+```
+
+启动验收台并指向本地 BKFlow（本地模拟身份使用 `system_admin`，本地 BKFlow 默认 FakeUser 为 system 管理员；仅用于验证 iframe 可嵌入与画布渲染，不替代 PMC 验收）：
+
+```bash
+cd D:/program/project/BAK1/BKFlow-Embed-Lab
+python manage.py migrate
+LAB_MODE=mock \
+LAB_LOCAL_BKFLOW_URL=http://localhost:8000/ \
+LAB_SCENARIOS='{"space_id":"14","scenarios":{"shared_view":{"label":"公共流程（只读）","kind":"template_view","resources":{"*":"13"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":true},"shared_edit":{"label":"公共流程（编辑）","kind":"template_edit","resources":{"*":"13"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":false},"draft_view":{"label":"仅草稿流程（管理员）","kind":"template_view","resources":{"*":"14"},"allowed_tenants":["system"],"allowed_roles":["space_admin"],"sdk":true}}}' \
+python manage.py runserver 127.0.0.1:8765 --noreload
+```
+
+打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”点击“公共流程（只读）”。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
 
 最近一次本地验证结果（2026-12-25）：
 
 - `python manage.py check`：`System check identified no issues (0 silenced).`
-- `python manage.py test tests -v 1`：**Ran 51 tests ... OK**（全部离线，无真实平台访问）
+- `python manage.py test tests -v 1`：**Ran 53 tests ... OK**（全部离线，无真实平台访问）
 - 本地 HTTP 冒烟：`/healthz` 200、`/readyz` 200（mode=mock）、模拟登录 302、首页 200、`/api/me/` 200（tenant=canway，脱敏用户）、`/api/scenarios/` 200、嵌入表单 POST 303 到 `/mock/template/view/901/?space_id=900&token=...`、模拟画布 200 且不回显票据、SDK 对照 200（901 / 1.0.2 / published=true）、未授权场景 403（`tenant_not_allowed`）、报告 3 条且无 32 位票据泄露。
 
 ## 2. 运行模式与安全隔离

@@ -71,7 +71,7 @@ def load_config() -> ScenarioConfig:
     if settings.LAB_MODE == "mock":
         if not settings.LAB_MOCK_ALLOWED:
             raise PolicyError("mock_mode_forbidden", 503)
-        raw = MOCK_SCENARIOS
+        raw = getattr(settings, "LAB_SCENARIOS", None) or MOCK_SCENARIOS
     elif settings.LAB_MODE == "pmc":
         raw = getattr(settings, "LAB_SCENARIOS", None)
     else:

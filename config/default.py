@@ -203,6 +203,9 @@ LAB_ENABLE_EDIT = os.getenv("LAB_ENABLE_EDIT", "true" if LAB_MODE == "mock" else
 LAB_ENABLE_TASK = os.getenv("LAB_ENABLE_TASK", "true" if LAB_MODE == "mock" else "false").lower() == "true"
 LAB_ENABLE_OPERATE = os.getenv("LAB_ENABLE_OPERATE", "false").lower() == "true"
 LAB_GATEWAY_TIMEOUT = float(os.getenv("LAB_GATEWAY_TIMEOUT", "10"))
+# 仅本地 mock 模式可选的本地 BKFlow 页面根地址（例如 http://localhost:8000/）；
+# PMC 模式忽略该变量，真实地址始终来自 HTTPS 的 BKFLOW_SITE_URL。
+LAB_LOCAL_BKFLOW_URL = os.getenv("LAB_LOCAL_BKFLOW_URL", "").strip()
 LAB_USER_INFO_MIN_LEN = 1
 LAB_REPORT_MAX_ITEMS = int(os.getenv("LAB_REPORT_MAX_ITEMS", "100"))
 LAB_FRAME_SRC_ORIGINS = [

@@ -8,7 +8,7 @@
 | --- | --- |
 | 日期、测试负责人角色、授权范围 | 2026-12-25；本地开发/测试阶段（无平台权限）；离线模拟与本地 HTTP 冒烟 |
 | 独立仓库、分支、提交及工作区状态 | 本地目录 `D:\program\project\BAK1\BKFlow-Embed-Lab`，独立 Git 仓库分支 `main`（初始提交 `8df8b2c`）；远端独立私有仓库待有权限人员创建并推送 |
-| 运行环境、启动命令、单测命令与结果 | Python 3.12.10 / Django 4.2.30 / blueapps 4.16rc6；启动 `python manage.py runserver 127.0.0.1:8000`（生产 `bash bin/start_web.sh`）；单测 `python manage.py test tests -v 1` → 51 项通过；`manage.py check` 无问题 |
+| 运行环境、启动命令、单测命令与结果 | Python 3.12.10 / Django 4.2.30 / blueapps 4.16rc6；启动 `python manage.py runserver 127.0.0.1:8765`（生产 `bash bin/start_web.sh`）；单测 `python manage.py test tests -v 1` → 53 项通过；`manage.py check` 无问题 |
 | 新 SaaS 应用 ID、模块和测试站点根地址 | 拟用 `bkflow-embed-lab`，模块 `default`；**尚未注册**，测试站点根地址待平台分配 |
 | 构建编号、部署版本、回退版本 | 无（未接平台流水线） |
 | 新专用空间 G、绑定、模板 S、D、版本 V | 未创建（本地模拟使用 space=900、S=901 版本 1.0.2、D=902、C=911、Z=921、TC=951、TZ=952，仅模拟数据） |
@@ -16,7 +16,7 @@
 | API 网关阶段和资源授权 | 历史核对 gateway 25 stage prod；**新应用未申请任何网关权限**（P0 清单见 `docs/api-gateway-permissions.md`） |
 | 蓝鲸登录、嵌入祖先来源及日志脱敏核查 | 未执行；需按 `docs/platform-manual-actions.md` A/F 节人工核查 |
 | 已部署 | 否 |
-| 本地模拟通过 | 是（L01–L07，51 项测试 + HTTP 冒烟） |
+| 本地模拟通过 | 是（L01–L07，53 项测试 + HTTP 冒烟） |
 | 阻塞 | 应用注册/全租户资格、仓库与流水线、网关 P0 权限、独立空间与测试资源、日志脱敏核查 |
 
 ## 逐项实测
@@ -69,8 +69,8 @@
 
 ## 本批结论
 
-- 已交付：独立 SaaS 源码（`D:\program\project\BAK1\BKFlow-Embed-Lab`）、本地模拟登录与模拟画布、场景策略与网关客户端、脱敏诊断与验收记录导出、部署文件与文档、51 项离线自动化测试。
-- 已通过的模拟场景：L01–L07 共 7 组（51 项测试）与本地 HTTP 冒烟；**真实 PMC 场景为 0 项**。
+- 已交付：独立 SaaS 源码（`D:\program\project\BAK1\BKFlow-Embed-Lab`）、本地模拟登录与模拟画布、场景策略与网关客户端、脱敏诊断与验收记录导出、部署文件与文档、53 项离线自动化测试。
+- 已通过的模拟场景：L01–L07 共 7 组（53 项测试）与本地 HTTP 冒烟；**真实 PMC 场景为 0 项**。
 - 未具备条件：应用注册与全租户资格、独立仓库/流水线、P0 网关权限、独立空间与测试数据、真实登录与日志脱敏核查。
 - 实际变更：仅新增独立项目目录，未修改原 BKFlow 仓库代码、分支、提交或测试资源；未部署、未推送远端、未申请任何平台权限。
 - 回退核验：本地阶段无需回退；平台部署后的回退步骤见 `docs/deployment.md` 第 5 节。

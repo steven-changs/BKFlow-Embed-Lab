@@ -165,6 +165,12 @@ def readiness_reasons() -> list[str]:
     if settings.LAB_MODE == "mock":
         if not settings.LAB_MOCK_ALLOWED:
             reasons.append("mock_mode_forbidden_in_platform")
+        local_url = getattr(settings, "LAB_LOCAL_BKFLOW_URL", "")
+        if local_url:
+            try:
+                validate_site_url(local_url, require_https=False)
+            except EmbedError as exc:
+                reasons.append(exc.category)
         try:
             policy.load_config()
         except policy.PolicyError as exc:

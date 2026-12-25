@@ -730,3 +730,45 @@ class SdkCheckAndReportApiTests(LabTestMixin, TestCase):
         self.assertEqual(MOCK_DIRECTORY["canway_alice"]["display_name"], MOCK_DIRECTORY["zhongjin_alice"]["display_name"])
         self.assertNotEqual(MOCK_DIRECTORY["canway_alice"]["stable_id"], MOCK_DIRECTORY["zhongjin_alice"]["stable_id"])
         self.assertTrue(settings.LAB_MOCK_ALLOWED)
+
+
+class LocalBkflowOverrideTests(LabTestMixin, TestCase):
+    """本地联调选项：mock 模式可把 iframe 指向本地 BKFlow 站点。"""
+
+    @override_settings(
+        LAB_MOCK_ALLOWED=True,
+        LAB_LOCAL_BKFLOW_URL="http://localhost:8000/",
+        LAB_SCENARIOS={
+            "space_id": "14",
+            "scenarios": {
+                "shared_view": {
+                    "label": "公共流程（只读）",
+                    "kind": "template_view",
+                    "resources": {"*": "13"},
+                    "allowed_tenants": ["system"],
+                    "allowed_roles": ["space_admin"],
+                    "sdk": True,
+                }
+            },
+        },
+    )
+    def test_embed_targets_local_bkflow_and_csp_allows_origin(self) -> None:
+        """本地选项应生成指向本地 BKFlow 的固定路由，并把来源加入 CSP。"""
+        client = self.login(Client(), "system_admin")
+        resp = self.post_embed(client, "shared_view")
+        self.assertEqual(resp.status_code, 303)
+        location = urlparse(resp["Location"])
+        self.assertEqual(location.scheme, "http")
+        self.assertEqual(location.netloc, "localhost:8000")
+        self.assertEqual(location.path, "/template/view/13/")
+        self.assertEqual(parse_qs(location.query)["space_id"], ["14"])
+        self.assertRegex(parse_qs(location.query)["token"][0], r"^[0-9a-f]{32}$")
+        page = client.get("/")
+        self.assertIn("http://localhost:8000", page["Content-Security-Policy"])
+
+    @override_settings(LAB_MOCK_ALLOWED=True, LAB_LOCAL_BKFLOW_URL="ftp://invalid-local")
+    def test_invalid_local_url_not_ready(self) -> None:
+        """非法本地 BKFlow 地址应使就绪检查失败。"""
+        resp = self.client.get("/readyz")
+        self.assertEqual(resp.status_code, 503)
+        self.assertIn("bkflow_site_url_invalid", resp.json()["reasons"])

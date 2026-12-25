@@ -21,6 +21,10 @@ class LabSecurityHeadersMiddleware:
                 origin = site_origin(getattr(settings, "BKFLOW_SITE_URL", ""))
                 if origin:
                     origins.add(origin)
+            elif settings.LAB_MOCK_ALLOWED:
+                local_origin = site_origin(getattr(settings, "LAB_LOCAL_BKFLOW_URL", ""))
+                if local_origin:
+                    origins.add(local_origin)
             for origin in getattr(settings, "LAB_FRAME_SRC_ORIGINS", []):
                 if isinstance(origin, str) and origin.startswith(("https://", "http://localhost")):
                     origins.add(origin)

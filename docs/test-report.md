@@ -8,7 +8,7 @@
 | 状态 | 项目 |
 | --- | --- |
 | 已开发 | 完整独立 Django + BlueApps 兼容 SaaS 源码、页面、模拟登录、模拟网关、部署文件与文档 |
-| 本地模拟通过 | 51 项离线自动化测试全部通过；本地 HTTP 冒烟流程通过 |
+| 本地模拟通过 | 53 项离线自动化测试全部通过；本地 HTTP 冒烟流程通过 |
 | 已部署 | **否**（未注册蓝鲸应用、未推送独立仓库、未配置流水线、未部署 PMC） |
 | PMC 实测通过 | **0 项**（所有 I01–I12 均未执行） |
 | 权限或环境阻塞 | 应用注册/全租户资格、独立仓库与流水线、网关 P0 权限、独立空间与测试资源、日志脱敏核查 |
@@ -21,7 +21,7 @@
 | 命令 | 结果 |
 | --- | --- |
 | `python manage.py check` | `System check identified no issues (0 silenced).` |
-| `python manage.py test tests -v 1` | `Ran 51 tests in 0.176s` · `OK` |
+| `python manage.py test tests -v 1` | `Ran 53 tests ... OK` · `OK` |
 | `python manage.py migrate --noinput` | 本地 SQLite 应用 sessions 迁移成功 |
 | `python manage.py collectstatic --noinput` | `2 static files copied` |
 | PMC 配置解析自检（dummy env，无真实请求） | `System check identified no issues`，中间件/登录跳转可加载；`/healthz` 200、`/readyz` 200（mock 配置）、未登录 `/` 302 到平台登录页 |
@@ -46,7 +46,7 @@
 
 ## 3. 离线自动化覆盖（L01–L07）
 
-测试文件：`tests/test_lab.py`（51 个测试方法，Django `TestCase`，不访问网络）。
+测试文件：`tests/test_lab.py`（53 个测试方法，Django `TestCase`，不访问网络）。
 
 | 编号 | 场景 | 状态 | 主要测试/证据 |
 | --- | --- | --- | --- |
@@ -76,12 +76,27 @@
 7. 网关、代理、SaaS 访问日志与监控的脱敏实际配置；
 8. 退出登录、切换用户/租户、旧票据与旧 Cookie 残留、过期续签等真实浏览器行为（特别是 BKFlow 站点 `bkflow-token` Cookie 缓存旧票据的影响）。
 
-## 6. 本地复现方式
+## 6. 本地 iframe 嵌入联调（非 PMC 验收）
+
+- 日期：2026-12-25；环境：本机 Windows；BKFlow 本地 Interface（含本地构建前端）端口 `8000`；验收台端口 `8765`（避开 BKFlow `8000`/`8001`/`9007`）。
+- BKFlow 本地数据：space `14`（global/system），模板 S=`13`（名称 S），模板 D=`14`；本地登录默认 FakeUser `admin`（system 管理员）。
+- 验收台配置：`LAB_MODE=mock`、`LAB_LOCAL_BKFLOW_URL=http://localhost:8000/`、`LAB_SCENARIOS` 指向 space 14 / 模板 13、14；模拟身份 `system_admin`。
+- 验证结果：
+  - `GET /readyz` 200（mock）；
+  - 点击“公共流程（只读）”后，验收台返回 303 跳转 `http://localhost:8000/template/view/13/?space_id=14&token=<模拟票据>`；
+  - 响应 CSP 已放行 `frame-src 'self' http://localhost:8000`、`form-action 'self' http://localhost:8000`；
+  - BKFlow 页面响应无 `X-Frame-Options`、无 `CSP frame-ancestors` 阻断；
+  - 无头 Chrome 实际加载：iframe 内成功渲染 BKFlow 画布页面（模板 S，开始 → 简单测试节点 → 结束），网络请求 `GET http://localhost:8000/template/view/13/` 返回 200，验收台脱敏记录为 `iframe / shared_view / ok`；
+  - 截图临时文件：`C:/Users/12202/AppData/Local/Temp/bkflow-embed-lab-local-iframe.png`（仅本地验证，不含真实凭据）。
+- 边界说明：本地 BKFlow 因 `local_settings.py` 启用 FakeUser 管理员且豁免登录，模板接口在无真实 BKFlow Token 记录时也可读取；因此本联调**只证明 iframe 跨端口嵌入与画布渲染可行**，不证明 PMC 真实用户态票据签发、权限隔离或资源可见性通过。
+- 新增自动化覆盖：`LocalBkflowOverrideTests` 2 项（本地 BKFlow 地址拼接与 CSP 放行、非法本地地址导致就绪失败）；测试总数更新为 53 项，全部通过。
+
+## 7. 本地复现方式
 
 ```bash
 cd D:/program/project/BAK1/BKFlow-Embed-Lab
 python manage.py check
 python manage.py test tests -v 1
-python manage.py runserver 127.0.0.1:8000
-# 浏览器打开 http://127.0.0.1:8000/mock/login/
+python manage.py runserver 127.0.0.1:8765
+# 浏览器打开 http://127.0.0.1:8765/mock/login/
 ```

@@ -51,7 +51,10 @@ def build_embed_url(request: HttpRequest, scenario: ResolvedScenario, token: str
     """按固定模板拼接 iframe 目标地址，保留站点部署前缀与路径尾斜杠。"""
     if not isinstance(token, str) or not TOKEN_PATTERN.match(token):
         raise EmbedError("token_format_invalid", 502)
-    if settings.LAB_MOCK_ALLOWED:
+    local_url = getattr(settings, "LAB_LOCAL_BKFLOW_URL", "") if settings.LAB_MOCK_ALLOWED else ""
+    if local_url:
+        base = validate_site_url(local_url, require_https=False)
+    elif settings.LAB_MOCK_ALLOWED:
         base = request.build_absolute_uri("/mock/")
     else:
         base = validate_site_url(getattr(settings, "BKFLOW_SITE_URL", ""), require_https=True)
