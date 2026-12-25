@@ -1,0 +1,160 @@
+# BKFlow 画布验收台（BKFlow Embed Lab）
+
+面向 BKFlow 全租户空间改造的独立测试 SaaS。用户通过蓝鲸统一登录后，在同一界面完成：
+
+- 查看可信登录态识别出的当前用户、真实租户与业务角色；
+- 通过带 CSRF 的表单 POST 申请本人资源票据，并以 303 把固定 BKFlow 画布路由加载进 iframe；
+- 后端独立调用 SDK 只读接口做数据对照；
+- 导出仅含脱敏字段的验收记录，供人工核对与客户演示。
+
+> 当前状态：**本地模拟模式已开发并通过离线测试与本地 HTTP 冒烟；尚未注册蓝鲸应用、未部署 PMC、未完成任何真实环境验收。** 真实环境结果与阻塞详见 `docs/test-report.md`、`docs/acceptance-fill-15.md`、`docs/blockers.md`。
+
+## 1. 快速开始（本地模拟模式）
+
+环境要求：Python 3.11+（本地验证使用 Python 3.12.10）、可安装依赖；首次需要联网安装 `requirements.txt`（若本机已具备同版本依赖可跳过）。
+
+```bash
+cd D:/program/project/BAK1/BKFlow-Embed-Lab
+python -m pip install -r requirements.txt
+python manage.py migrate
+python manage.py runserver 127.0.0.1:8000
+```
+
+浏览器打开 `http://127.0.0.1:8000/mock/login/`，选择预置测试身份进入验收台。
+
+常用本地检查：
+
+```bash
+python manage.py check
+python manage.py test tests -v 1
+python manage.py collectstatic --noinput
+curl http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:8000/readyz
+```
+
+最近一次本地验证结果（2026-12-25）：
+
+- `python manage.py check`：`System check identified no issues (0 silenced).`
+- `python manage.py test tests -v 1`：**Ran 51 tests ... OK**（全部离线，无真实平台访问）
+- 本地 HTTP 冒烟：`/healthz` 200、`/readyz` 200（mode=mock）、模拟登录 302、首页 200、`/api/me/` 200（tenant=canway，脱敏用户）、`/api/scenarios/` 200、嵌入表单 POST 303 到 `/mock/template/view/901/?space_id=900&token=...`、模拟画布 200 且不回显票据、SDK 对照 200（901 / 1.0.2 / published=true）、未授权场景 403（`tenant_not_allowed`）、报告 3 条且无 32 位票据泄露。
+
+## 2. 运行模式与安全隔离
+
+| 模式 | 触发条件 | 身份来源 | 网关 | 说明 |
+| --- | --- | --- | --- | --- |
+| `mock` | 本地未配置平台环境变量且 `LAB_MODE=mock`（默认） | 服务端会话中的预置模拟目录 | `MockGateway`（不访问网络） | 仅用于本地开发、演示与离线测试 |
+| `pmc` | 平台环境（存在 `BKPAAS_ENVIRONMENT` 或 `BKPAAS_APP_ID`）默认 pmc，或显式 `LAB_MODE=pmc` | 蓝鲸统一登录（BlueApps `bk_token` 中间件） | 真实 BKFlow 网关 | 必须配置完整，否则 `/readyz` 返回 503 |
+
+关键隔离规则（已实现并有测试覆盖）：
+
+- 平台环境若声明 `LAB_MODE=mock`，`/readyz` 返回 503（`mock_mode_forbidden_in_platform`），模拟登录/模拟画布返回 404，拒绝一切签发。
+- 前端不能提交 `tenant` / `user` / `resource_id` / `action` / `url` / `target`；请求体只允许 `scenario`，附加字段直接 400（`unexpected_parameter`）。
+- 场景键只能映射到服务端配置的白名单模板与固定资源编号；目标页面只由 `kind` 枚举生成，禁止任意 URL 跳转。
+- 身份、租户、角色全部由服务端会话/登录中间件与配置的测试名单决定；租户不匹配、禁用、租户缺失、名单外用户一律拒绝且签发调用次数为 0。
+- 签发响应必须通过 HTTP 200、`result=true`、`code` 为 `0` 或 `"0"`、本人、空间、资源、非空票据、未过期等校验，任一失败不导航。
+- 票据与凭据仅存在于服务端内存与必要的协议传递中：不进入响应正文（重定向 Location 按 BKFlow 现有协议携带票据）、不进入日志、不进入验收记录。
+- 所有应用响应带 `Cache-Control: no-store`（静态资源除外）与 `Referrer-Policy: no-referrer`；CSP `frame-src` / `form-action` 仅允许本应用与配置的 BKFlow 来源。
+- 切换场景、重新申请、关闭画布时前端销毁旧 iframe 并创建新 iframe；每次请求后端都重新鉴权与签发。
+
+## 3. 功能与接口
+
+自建 SaaS 接口：
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/healthz` | GET | 存活探针，不需要登录，不返回配置 |
+| `/readyz` | GET | 配置就绪检查；缺失/非法/平台内 mock 均返回 503 与原因分类 |
+| `/` | GET | 验收台主页面 |
+| `/api/me/` | GET | 脱敏身份、可信租户、角色、功能开关、环境就绪状态 |
+| `/api/scenarios/` | GET | 当前身份已授权的场景别名、资源与允许动作 |
+| `/api/embed-ticket/` | POST | CSRF 保护；只接受 `scenario`；授权通过后调用 `POST /space/{G}/apply_token/`，返回 **303** 到固定 BKFlow 路由 |
+| `/api/sdk-check/` | POST | CSRF 保护；只接受 `scenario`；独立签发并调用 SDK 只读接口，返回脱敏核对字段 |
+| `/api/report/` | GET/POST | 导出当前会话脱敏记录 / 更新人工确认结论（`passed`/`failed`/`blocked`/`skipped`/`pending`） |
+| `/logout/` | GET | 清理本应用会话（不回退、不删除 BKFlow Cookie） |
+| `/mock/login/`、`/mock/...` | - | 仅 `LAB_MOCK_ALLOWED` 时注册路由 |
+
+固定画布路由（拼接在 `BKFLOW_SITE_URL` 之后，保留部署前缀与结尾斜杠）：
+
+```text
+template/view/{模板ID}/?space_id={G}&token={资源票据}
+template/edit/{模板ID}/?space_id={G}&token={资源票据}
+taskflow/execute/{G}/?instanceId={任务ID}&token={资源票据}
+```
+
+SDK 只读对照（由后端携带 `X-Bkapi-Authorization`（应用凭证 + 当前用户 `bk_token`）、`X-Bk-Tenant-Id` 与 `BKFLOW-TOKEN` 发起）：
+
+```text
+GET {BKFLOW_GATEWAY_BASE}sdk/template/{模板ID}/?space_id={G}
+GET {BKFLOW_GATEWAY_BASE}sdk/task/get_task_detail/{任务ID}/?space_id={G}
+```
+
+SDK 对照只返回：是否成功、资源类型/编号、资源 ID 匹配、返回空间匹配、版本、正式/草稿标记、授权范围（响应 `auth` 存在时）、任务状态、所属模板 ID、资源归属租户（响应返回时）、请求租户（可信身份）、追踪号。不返回流程树、模板名称、用户目录、凭据或原始错误。
+
+## 4. 配置项
+
+真实环境变量由蓝鲸开发者中心 / 流水线托管注入，禁止写入代码或仓库。示例见 `.env.example`。
+
+| 变量 | 说明 |
+| --- | --- |
+| `LAB_MODE` | `mock` / `pmc`。平台环境禁止 mock |
+| `BKFLOW_SITE_URL` | BKFlow 页面根地址，含部署前缀和结尾斜杠，必须 HTTPS |
+| `BKFLOW_GATEWAY_BASE` | BKFlow 网关根地址，含结尾斜杠，必须 HTTPS |
+| `LAB_SPACE_ID` | 新应用独立 global 测试空间 ID（必填，禁用历史空间 3） |
+| `LAB_SCENARIOS` | 场景白名单 JSON，见 `docs/test-data-setup.md` |
+| `LAB_USERS` | 测试名单 JSON：真实用户名 → 可信租户与角色，见 `docs/test-data-setup.md` |
+| `LAB_ENABLE_EDIT` / `LAB_ENABLE_TASK` / `LAB_ENABLE_OPERATE` | PMC 初始均为 `false`，按需逐批开放 |
+| `LAB_FRAME_SRC_ORIGINS` | 额外允许的 frame 来源（逗号分隔，选填） |
+| `LAB_CSRF_TRUSTED_ORIGINS` | 跨域访问时的受信来源（选填） |
+| `LAB_GATEWAY_TIMEOUT` | 网关超时秒数，默认 10 |
+| `LAB_REPORT_MAX_ITEMS` | 会话验收记录最大条数，默认 100 |
+| `BKPAAS_APP_ID` / `BKPAAS_APP_SECRET` | 平台注入的新 SaaS 自己的应用身份；`BKPAAS_APP_SECRET` 仅服务端使用 |
+| `BKPAAS_ENVIRONMENT` / `BKPAAS_SUB_PATH` / `BKPAAS_URL` | 平台注入；子路径同时作为 `FORCE_SCRIPT_NAME` 与静态资源前缀依据 |
+| `BK_LOGIN_URL` / `BK_LOGIN_INNER_URL` | 蓝鲸统一登录地址（不带结尾斜杠；未提供时由 `BKPAAS_URL` 推导） |
+| `LAB_ENABLE_MOCK` 等不存在 | 不提供放开平台 mock 的开关 |
+
+## 5. 目录结构
+
+```text
+BKFlow-Embed-Lab/
+  manage.py  settings.py  urls.py  wsgi.py
+  config/                 # BlueApps 风格配置（default/dev/stag/prod）
+  lab/
+    identity.py           # 可信身份、租户、测试名单
+    policy.py             # 场景白名单、角色/租户授权、固定路由定义
+    gateway.py            # 真实网关客户端、响应解析校验、模拟网关
+    embed.py              # 固定路由拼接与站点/来源校验
+    diagnostics.py        # 脱敏与验收记录
+    middleware.py         # CSP、no-store 等安全响应头
+    mock_data.py          # 本地模拟目录/场景/数据
+    views.py              # 页面与 API
+    templates/lab/        # 页面模板
+    static/lab/           # CSS / JS
+  tests/test_lab.py       # L01–L07 离线自动化测试
+  docs/                   # 部署、权限、测试数据、实测报告、回填表、阻塞
+  app_desc.yaml           # 蓝鲸 PaaS 部署描述（1 个 web 模块）
+  bin/start_web.sh        # gunicorn 启动（访问日志不含查询串）
+  bin/pre_release.sh      # migrate/createcachetable/collectstatic
+  requirements.txt        # 锁定本地验证版本
+  .env.example
+```
+
+## 6. 部署与平台操作
+
+步骤、平台待办与需要人工确认的操作见：
+
+- `docs/deployment.md`：环境变量、构建流水线建议、启动/健康检查、回退恢复
+- `docs/platform-manual-actions.md`：蓝鲸开发者中心、仓库、流水线、空间与测试资源、日志脱敏核查的逐项操作单
+- `docs/api-gateway-permissions.md`：P0 网关接口申请清单与权限边界
+- `docs/test-data-setup.md`：独立 global 空间、公共模板 S、草稿 D、私有副本 C/Z、任务 TC/TZ 与配置示例
+- `docs/test-report.md`：已执行/未执行状态与证据
+- `docs/acceptance-fill-15.md`：15 号验收回填表（真实结果与缺口）
+- `docs/blockers.md`：问题与阻塞事项清单
+
+## 7. 设计边界与已知限制
+
+- 首版仅做本人授权、公共流程只读、私有副本查看、任务只读查看与 SDK 对照；不包含 `operate_task`、任务执行、模板调试/复制/删除等写操作。
+- 首版不使用 `launch_id` 一次性入口，不读取 iframe 内部状态、不依赖跨域 DOM 或 `postMessage`；iframe `load` 只标记“已导航，待人工核对”。
+- 本地模拟画布仅用于离线页面/交互验证，**不能**作为 PMC 画布验收证据；真实验收必须连接 PMC 的真实 BKFlow 页面。
+- 真实 PMC 的用户登录态复用依赖 BlueApps `bk_token` 中间件与 Cookie 中的 `bk_token`；平台是否以该方式注入用户凭据、以及 BKFlow 站点是否允许本 SaaS 来源嵌入，需在 PMC 实测中核实（见阻塞清单）。
+- 会话记录保存在服务端会话中，默认随 `SESSION_COOKIE_AGE` 过期；本应用不新增业务数据库表。
+- 生成的时间字段以 UTC 记录；页面展示按浏览器本地时间显示原始 ISO 字符串。

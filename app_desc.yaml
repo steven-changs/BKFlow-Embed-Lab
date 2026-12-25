@@ -1,0 +1,79 @@
+specVersion: 3
+appVersion: "0.1.0"
+app:
+  region: default
+  bkAppCode: bkflow-embed-lab
+  bkAppName: BKFlow画布验收台
+  bkAppNameEn: BKFlow Embed Lab
+  market:
+    category: 运维工具
+    introduction: BKFlow 全租户画布嵌入与 SDK 对照验收应用
+    introductionEn: BKFlow embed and SDK verification lab
+    description: 用于验证 BKFlow 画布 iframe 嵌入、资源票据签发与 SDK 只读对照
+    descriptionEn: Verify BKFlow canvas embedding, resource tokens and SDK read-only checks
+    displayOptions:
+      width: 1280
+      height: 720
+      openMode: new_tab
+      isMaximized: true
+modules:
+  - name: default
+    isDefault: true
+    sourceDir: ./
+    language: Python
+    spec:
+      addons:
+        - name: mysql
+      configuration:
+        env:
+          - name: LAB_MODE
+            value: pmc
+            description: 固定为 pmc；平台环境声明 mock 将拒绝就绪
+          - name: BKFLOW_SITE_URL
+            value: https://apps.bk-pmc.bktencent.com/bkflow-eng-svc/
+            description: BKFlow 站点根地址（含部署前缀与结尾斜杠，部署前再次核对）
+          - name: BKFLOW_GATEWAY_BASE
+            value: https://bkapi.bk-pmc.bktencent.com/api/bkflow-eng-svc/prod/
+            description: BKFlow 网关根地址（含结尾斜杠，部署前再次核对）
+          - name: LAB_SPACE_ID
+            value: ""
+            description: 独立 global 测试空间 ID（资源准备后按实际值填写）
+          - name: LAB_SCENARIOS
+            value: ""
+            description: 场景配置 JSON（按实际模板/任务编号填写，见 docs/test-data-setup.md）
+          - name: LAB_USERS
+            value: ""
+            description: 测试名单 JSON（真实用户名 -> 可信租户与角色）
+          - name: LAB_ENABLE_EDIT
+            value: "false"
+            description: 编辑场景开关，首版关闭
+          - name: LAB_ENABLE_TASK
+            value: "false"
+            description: 任务场景开关，首版关闭
+          - name: LAB_ENABLE_OPERATE
+            value: "false"
+            description: 任务操作开关，首版关闭
+          - name: LAB_CSRF_TRUSTED_ORIGINS
+            value: ""
+            description: 如需跨域来源访问时填写 https://<应用实际域名>
+          - name: DJANGO_ALLOWED_HOSTS
+            value: "*"
+            description: 允许的 Host
+          - name: LAB_LOG_LEVEL
+            value: "INFO"
+            description: 日志级别
+      processes:
+        - name: web
+          procCommand: bash bin/start_web.sh
+          resQuotaPlan: 1C2G
+          replicas: 1
+          services:
+            - name: web
+              protocol: TCP
+              exposedType:
+                name: bk/http
+              targetPort: 5000
+              port: 80
+      hooks:
+        preRelease:
+          procCommand: bash bin/pre_release.sh

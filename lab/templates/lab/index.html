@@ -1,0 +1,167 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BKFlow 画布验收台</title>
+  <link rel="stylesheet" href="{% static 'lab/app.css' %}">
+</head>
+<body>
+<div id="lab-app"
+     data-mode="{{ mode }}"
+     data-mock="{{ is_mock|yesno:'true,false' }}"
+     data-me-url="/api/me/"
+     data-scenarios-url="/api/scenarios/"
+     data-embed-url="/api/embed-ticket/"
+     data-sdk-url="/api/sdk-check/"
+     data-report-url="/api/report/"
+     data-logout-url="{{ logout_url }}">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-main">BKFlow 画布验收台</span>
+      <span class="brand-sub">Embed Lab</span>
+    </div>
+    <div class="topbar-meta">
+      <span class="chip" id="env-chip">环境：-</span>
+      <span class="chip" id="tenant-chip">租户：{{ identity_tenant }}</span>
+      <span class="chip" id="user-chip">用户：{{ identity_name }}</span>
+      <span class="chip chip-warn" id="mock-chip" {% if not is_mock %}hidden{% endif %}>本地模拟模式</span>
+      <a class="link" id="logout-link" href="{{ logout_url }}">退出</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" aria-label="功能导航">
+      <button type="button" class="nav-item is-active" data-view="overview">环境概览</button>
+      <button type="button" class="nav-item" data-view="canvas">iframe 画布</button>
+      <button type="button" class="nav-item" data-view="sdk">SDK 接口对照</button>
+      <button type="button" class="nav-item" data-view="policy">权限验证</button>
+      <button type="button" class="nav-item" data-view="report">验收记录</button>
+      <div class="sidebar-foot">
+        <button type="button" class="btn btn-ghost" id="drawer-toggle">诊断抽屉</button>
+      </div>
+    </nav>
+
+    <main class="main">
+      <section class="panel is-active" id="view-overview" data-panel="overview">
+        <div class="panel-head">
+          <h1>环境概览</h1>
+          <p class="muted">顶部身份与租户均来自服务端可信登录态；切换身份只能通过蓝鲸登录或本地模拟登录完成。</p>
+        </div>
+        <div class="card-grid" id="overview-cards"></div>
+        <div class="card">
+          <h2>验收说明</h2>
+          <ul class="plain-list">
+            <li>iframe 画布使用带 CSRF 的表单 POST 提交，由后端完成授权、票据申请后 303 跳转至固定 BKFlow 路由。</li>
+            <li>切换场景、重新申请或关闭画布时，会销毁旧 iframe 并创建新 iframe，避免旧票据或旧画布残留。</li>
+            <li>iframe 的 load 事件仅标记“已导航”，不代表画布内容已通过验收，请人工核对版本与节点。</li>
+            <li>SDK 接口对照由后端独立调用，与 iframe 结果分开记录、分别验收。</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="panel" id="view-canvas" data-panel="canvas">
+        <div class="panel-head">
+          <h1>iframe 画布</h1>
+          <p class="muted">仅展示当前身份已获业务授权的场景；未授权入口不会出现在此处，后端也会独立拒绝。</p>
+        </div>
+        <div class="toolbar">
+          <div class="scenario-list" id="canvas-scenarios"></div>
+          <div class="toolbar-actions">
+            <button type="button" class="btn" id="canvas-reload" disabled>重新申请并加载</button>
+            <button type="button" class="btn btn-ghost" id="canvas-close" disabled>关闭画布</button>
+          </div>
+        </div>
+        <div class="status-line" id="canvas-status">请选择一个已授权场景加载画布。</div>
+        <div class="canvas-host" id="canvas-host">
+          <div class="empty-state">尚未加载画布</div>
+        </div>
+      </section>
+
+      <section class="panel" id="view-sdk" data-panel="sdk">
+        <div class="panel-head">
+          <h1>SDK 接口对照</h1>
+          <p class="muted">由后端以同一身份独立签发并调用只读 SDK 接口，只返回脱敏核对字段，与 iframe 结果分开记录。</p>
+        </div>
+        <div class="toolbar">
+          <label class="field">
+            <span>对照场景</span>
+            <select id="sdk-scenario"></select>
+          </label>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-primary" id="sdk-run">执行 SDK 对照</button>
+          </div>
+        </div>
+        <div class="sdk-result" id="sdk-result">
+          <div class="empty-state">尚未执行 SDK 对照</div>
+        </div>
+      </section>
+
+      <section class="panel" id="view-policy" data-panel="policy">
+        <div class="panel-head">
+          <h1>权限验证</h1>
+          <p class="muted">以下为后端策略当前允许的场景。共享编辑、调试与仅草稿入口对普通业务角色默认拒绝，且不调用网关签发。</p>
+        </div>
+        <div class="card">
+          <h2>当前身份</h2>
+          <div id="policy-identity"></div>
+        </div>
+        <div class="card">
+          <h2>已授权场景</h2>
+          <div id="policy-scenarios"></div>
+        </div>
+      </section>
+
+      <section class="panel" id="view-report" data-panel="report">
+        <div class="panel-head">
+          <h1>验收记录</h1>
+          <p class="muted">仅记录脱敏字段：场景、时间、入口、结果分类、HTTP 状态、版本与追踪号。不包含票据、凭据或原始响应。</p>
+        </div>
+        <div class="toolbar">
+          <div class="toolbar-actions">
+            <button type="button" class="btn" id="report-refresh">刷新</button>
+            <button type="button" class="btn btn-primary" id="report-export">导出脱敏记录</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="report-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>入口</th>
+                <th>场景</th>
+                <th>租户</th>
+                <th>用户</th>
+                <th>结果</th>
+                <th>分类</th>
+                <th>HTTP</th>
+                <th>版本</th>
+                <th>追踪号</th>
+                <th>人工结论</th>
+              </tr>
+            </thead>
+            <tbody id="report-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <aside class="drawer" id="drawer" aria-label="脱敏诊断">
+      <div class="drawer-head">
+        <h2>脱敏诊断</h2>
+        <button type="button" class="btn btn-ghost" id="drawer-collapse">收起</button>
+      </div>
+      <div class="drawer-body" id="drawer-body">
+        <div class="empty-state">暂无诊断记录</div>
+      </div>
+    </aside>
+  </div>
+
+  <form id="embed-form" method="post" action="/api/embed-ticket/" target="canvas-frame" hidden>
+    {% csrf_token %}
+    <input type="hidden" name="scenario" id="embed-scenario" value="">
+  </form>
+</div>
+<script src="{% static 'lab/app.js' %}"></script>
+</body>
+</html>

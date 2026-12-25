@@ -1,0 +1,21 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>请求未完成 · BKFlow 画布验收台</title>
+  <link rel="stylesheet" href="{% static 'lab/app.css' %}">
+</head>
+<body class="page-center">
+  <div class="error-card">
+    <h1>请求未完成</h1>
+    <p class="notice notice-error">{{ message }}</p>
+    <dl class="kv">
+      <dt>错误分类</dt><dd>{{ category }}</dd>
+      <dt>追踪号</dt><dd>{{ trace_id }}</dd>
+    </dl>
+    <p class="muted">为保护凭据与票据，本页不展示原始响应或内部错误。可返回验收台查看脱敏诊断记录。</p>
+    <a class="btn btn-primary" href="/">返回验收台</a>
+  </div>
+</body>
+</html>

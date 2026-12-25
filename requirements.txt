@@ -1,0 +1,6 @@
+# 运行时依赖（版本与本地验证环境一致，部署前按 PMC 开发者中心模板核对）
+Django==4.2.30
+blueapps==4.16rc6
+requests==2.33.0
+whitenoise==6.8.2
+gunicorn==23.0.0

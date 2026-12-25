@@ -1,0 +1,29 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} · 本地模拟</title>
+  <link rel="stylesheet" href="{% static 'lab/app.css' %}">
+</head>
+<body class="mock-canvas">
+  <div class="mock-banner">本地模拟画布（非真实 BKFlow），仅用于离线页面与交互验证</div>
+  <div class="mock-canvas-body">
+    <h1>{{ title }}</h1>
+    <dl class="kv">
+      <dt>场景类型</dt><dd>{{ kind }}</dd>
+      <dt>空间编号</dt><dd>{{ space_id }}</dd>
+      <dt>资源编号</dt><dd>{{ resource_id }}</dd>
+      {% if template_id %}<dt>模板编号</dt><dd>{{ template_id }}</dd>{% endif %}
+      <dt>版本</dt><dd>{% if version %}{{ version }}{% else %}草稿（未发布）{% endif %}</dd>
+    </dl>
+    <div class="mock-flow">
+      {% for node in nodes %}
+      <div class="mock-node">{{ node }}</div>
+      {% if not forloop.last %}<div class="mock-arrow">→</div>{% endif %}
+      {% endfor %}
+    </div>
+    {% if not is_published %}<p class="notice notice-warn">当前资源仅存在草稿版本，未发布正式版本。</p>{% endif %}
+  </div>
+</body>
+</html>

@@ -1,0 +1,608 @@
+"""页面、健康检查、签发嵌入、SDK 对照与脱敏记录接口。"""
+
+import json
+import logging
+from typing import Any
+
+from django.conf import settings
+from django.http import (
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseNotAllowed,
+    HttpResponseRedirect,
+    JsonResponse,
+)
+from django.shortcuts import redirect, render
+
+from lab import policy
+from lab.diagnostics import (
+    append_report,
+    get_report,
+    new_trace_id,
+    redact_text,
+    update_conclusion,
+)
+from lab.embed import EmbedError, build_embed_url, validate_site_url
+from lab.gateway import GatewayError, get_gateway, validate_gateway_base
+from lab.identity import (
+    MOCK_SESSION_KEY,
+    Identity,
+    IdentityError,
+    get_user_credential,
+    resolve_identity,
+)
+from lab.mock_data import (
+    MOCK_CANVAS_NODES,
+    MOCK_DIRECTORY,
+    MOCK_LOGIN_CHOICES,
+    MOCK_TEMPLATES,
+)
+
+logger = logging.getLogger("lab")
+
+DEFAULT_MESSAGES = {
+    "not_authenticated": "请先通过蓝鲸统一登录",
+    "user_disabled": "当前用户已被禁用",
+    "user_not_allowed": "当前身份不在验收测试名单内",
+    "tenant_mismatch": "当前登录租户与测试名单不一致",
+    "tenant_missing": "当前登录身份缺少可信租户",
+    "tenant_invalid": "当前登录租户格式无效",
+    "user_credential_missing": "缺少可用的用户登录凭据，无法调用网关",
+    "allowlist_missing": "验收名单尚未配置",
+    "csrf_failed": "请求校验失败，请刷新页面后重试",
+    "scenario_invalid": "场景参数格式无效",
+    "scenario_unknown": "场景不存在或未配置",
+    "unexpected_parameter": "请求包含未允许的参数",
+    "body_invalid": "请求内容格式无效",
+    "tenant_not_allowed": "当前租户无权访问该场景",
+    "role_not_allowed": "当前角色无权访问该场景",
+    "feature_edit_disabled": "编辑场景尚未开放",
+    "feature_task_disabled": "任务场景尚未开放",
+    "resource_not_configured": "当前租户未配置该场景资源",
+    "sdk_not_enabled": "该场景未开放 SDK 只读对照",
+    "gateway_forbidden": "BKFlow 网关拒绝了本次申请",
+    "gateway_timeout": "BKFlow 网关调用超时",
+    "gateway_business": "BKFlow 网关返回业务失败",
+    "gateway_token_expired": "签发的资源票据已过期",
+    "gateway_identity_mismatch": "签发结果与当前用户不一致",
+    "gateway_space_mismatch": "签发结果与目标空间不一致",
+    "gateway_resource_mismatch": "签发结果与目标资源不一致",
+    "gateway_empty_token": "签发结果缺少有效票据",
+    "gateway_config_missing": "真实网关配置尚未就绪",
+    "gateway_config_invalid": "真实网关配置无效",
+    "mock_mode_forbidden": "平台环境禁止使用本地模拟模式",
+    "mode_invalid": "运行模式配置无效",
+}
+
+
+class RequestError(Exception):
+    """请求参数错误。"""
+
+    def __init__(self, category: str, status: int = 400) -> None:
+        super().__init__(category)
+        self.category = category
+        self.status = status
+
+
+def _json(payload: dict, status: int = 200) -> JsonResponse:
+    return JsonResponse(payload, status=status, json_dumps_params={"ensure_ascii": False})
+
+
+def _wants_json(request: HttpRequest) -> bool:
+    content_type = (request.content_type or "").lower()
+    accept = (request.META.get("HTTP_ACCEPT") or "").lower()
+    return "application/json" in content_type or "application/json" in accept
+
+
+def _error_payload(category: str, trace_id: str) -> dict:
+    return {
+        "ok": False,
+        "category": category,
+        "trace_id": trace_id,
+        "message": DEFAULT_MESSAGES.get(category, "请求未能完成，请查看脱敏诊断信息"),
+    }
+
+
+def _error_response(request: HttpRequest, *, category: str, status: int, trace_id: str, as_json: bool | None = None):
+    payload = _error_payload(category, trace_id)
+    if as_json if as_json is not None else _wants_json(request):
+        return _json(payload, status)
+    return render(
+        request,
+        "lab/error.html",
+        {"category": category, "trace_id": trace_id, "message": payload["message"]},
+        status=status,
+    )
+
+
+def _identity_summary(identity: Identity) -> dict:
+    return {"user": identity.masked_name, "tenant": identity.tenant_id}
+
+
+def _parse_scenario_body(request: HttpRequest) -> str:
+    """只接受唯一业务字段 scenario，拒绝附加 tenant/user/resource/action/url。"""
+    content_type = (request.content_type or "").lower()
+    if "application/json" in content_type:
+        try:
+            data: Any = json.loads(request.body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise RequestError("body_invalid") from exc
+        if not isinstance(data, dict):
+            raise RequestError("body_invalid")
+    else:
+        data = request.POST.dict()
+    keys = set(data) - {"csrfmiddlewaretoken"}
+    if keys != {"scenario"}:
+        raise RequestError("unexpected_parameter")
+    scenario = data.get("scenario")
+    if not isinstance(scenario, str):
+        raise RequestError("scenario_invalid")
+    return scenario
+
+
+def _require_method(request: HttpRequest, allowed: tuple[str, ...]) -> HttpResponse | None:
+    if request.method not in allowed:
+        response = _json(_error_payload("method_not_allowed", new_trace_id()), 405)
+        response["Allow"] = ", ".join(allowed)
+        return response
+    return None
+
+
+# ---------- 健康检查 ----------
+
+
+def healthz(request: HttpRequest) -> JsonResponse:
+    """存活探针：不读取用户会话、不泄露配置。"""
+    return _json({"status": "ok"})
+
+
+def readiness_reasons() -> list[str]:
+    """计算配置就绪原因，任何一项不满足都拒绝就绪。"""
+    reasons: list[str] = []
+    if settings.LAB_MODE == "invalid":
+        return ["invalid_mode"]
+    if settings.LAB_MODE == "mock":
+        if not settings.LAB_MOCK_ALLOWED:
+            reasons.append("mock_mode_forbidden_in_platform")
+        try:
+            policy.load_config()
+        except policy.PolicyError as exc:
+            reasons.append(exc.category)
+        return reasons
+
+    if not settings.APP_CODE or not settings.APP_TOKEN:
+        reasons.append("app_credentials_missing")
+    try:
+        validate_site_url(getattr(settings, "BKFLOW_SITE_URL", ""), require_https=True)
+    except EmbedError as exc:
+        reasons.append(exc.category)
+    try:
+        validate_gateway_base(getattr(settings, "BKFLOW_GATEWAY_BASE", ""))
+    except GatewayError as exc:
+        reasons.append(exc.category)
+    try:
+        policy.load_config()
+    except policy.PolicyError as exc:
+        reasons.append(exc.category)
+    users = getattr(settings, "LAB_USERS", None)
+    if not isinstance(users, dict) or not users:
+        reasons.append("allowlist_missing")
+    return reasons
+
+
+def readyz(request: HttpRequest) -> JsonResponse:
+    """就绪探针：仅返回简短状态与分类，不返回票据或配置值。"""
+    reasons = readiness_reasons()
+    if reasons:
+        return _json({"status": "not_ready", "reasons": reasons}, 503)
+    return _json({"status": "ready", "mode": settings.LAB_MODE})
+
+
+# ---------- 页面 ----------
+
+
+def index(request: HttpRequest) -> HttpResponse:
+    """验收台主页面：顶部身份栏、左侧菜单、中间画布、右侧诊断。"""
+    if settings.LAB_MOCK_ALLOWED and request.method == "GET":
+        if not request.session.get(MOCK_SESSION_KEY):
+            return redirect("lab_mock_login_page")
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        trace_id = new_trace_id()
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    context = {
+        "mode": settings.LAB_MODE,
+        "is_mock": identity.is_mock,
+        "identity_name": identity.masked_name,
+        "identity_tenant": identity.tenant_id,
+        "logout_url": "/mock/logout/" if identity.is_mock else "/logout/",
+    }
+    return render(request, "lab/index.html", context)
+
+
+def logout_view(request: HttpRequest) -> HttpResponse:
+    """清理本应用会话状态；不读取或删除 BKFlow 登录 Cookie。"""
+    if settings.LAB_MOCK_ALLOWED:
+        request.session.flush()
+        return redirect("lab_mock_login_page")
+    from django.contrib import auth
+
+    auth.logout(request)
+    return redirect("/")
+
+
+# ---------- 模拟登录与模拟画布（仅 mock 模式注册路由） ----------
+
+
+def _require_mock_mode() -> None:
+    if not settings.LAB_MOCK_ALLOWED:
+        raise Http404("mock mode disabled")
+
+
+def mock_login_page(request: HttpRequest) -> HttpResponse:
+    _require_mock_mode()
+    users = [
+        {
+            "key": key,
+            "display": MOCK_DIRECTORY[key]["display_name"],
+            "tenant": MOCK_DIRECTORY[key]["tenant_id"],
+        }
+        for key in MOCK_LOGIN_CHOICES
+    ]
+    return render(
+        request,
+        "lab/mock_login.html",
+        {"users": users, "current": request.session.get(MOCK_SESSION_KEY)},
+    )
+
+
+def mock_login_submit(request: HttpRequest) -> HttpResponse:
+    _require_mock_mode()
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    key = request.POST.get("mock_user")
+    if key not in MOCK_LOGIN_CHOICES:
+        return render(
+            request,
+            "lab/error.html",
+            {"category": "mock_user_invalid", "trace_id": new_trace_id(), "message": "请选择有效的测试身份"},
+            status=400,
+        )
+    request.session.cycle_key()
+    request.session[MOCK_SESSION_KEY] = key
+    return redirect("lab_index")
+
+
+def mock_task_canvas(request: HttpRequest, space_id: int) -> HttpResponse:
+    """本地模拟任务画布：仅读取数字任务编号用于展示，不保存票据。"""
+    _require_mock_mode()
+    raw_instance_id = request.GET.get("instanceId", "")
+    resource_id = int(raw_instance_id) if raw_instance_id.isdigit() else 0
+    return mock_canvas(request, "task", resource_id, space_id=str(space_id))
+
+
+def mock_canvas(request: HttpRequest, kind: str, resource_id: int, space_id: str = "") -> HttpResponse:
+    """本地模拟画布：仅用于离线页面与交互验证，明确标注非真实 BKFlow。"""
+    _require_mock_mode()
+    if kind == "task":
+        title = "任务画布（模拟）"
+        version = ""
+        template_id = ""
+    else:
+        title = "流程画布（模拟）"
+        template_info = MOCK_TEMPLATES.get(str(resource_id), {})
+        version = template_info.get("version", "")
+        template_id = str(resource_id)
+    context = {
+        "title": title,
+        "kind": kind,
+        "resource_id": resource_id,
+        "space_id": space_id,
+        "template_id": template_id,
+        "version": version,
+        "nodes": MOCK_CANVAS_NODES,
+        "is_published": bool(version),
+    }
+    return render(request, "lab/mock_canvas.html", context)
+
+
+# ---------- 只读 API ----------
+
+
+def api_me(request: HttpRequest) -> HttpResponse:
+    """返回脱敏后的当前身份、可信租户与功能开关。"""
+    method_error = _require_method(request, ("GET",))
+    if method_error:
+        return method_error
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, new_trace_id()), exc.status)
+    space_ready = not readiness_reasons()
+    return _json(
+        {
+            "ok": True,
+            "mode": settings.LAB_MODE,
+            "mock": identity.is_mock,
+            "tenant": identity.tenant_id,
+            "user": {
+                "display": identity.masked_name,
+                "id": identity.masked_id,
+                "roles": list(identity.roles),
+            },
+            "features": {
+                "edit": bool(settings.LAB_ENABLE_EDIT),
+                "task": bool(settings.LAB_ENABLE_TASK),
+                "operate": bool(settings.LAB_ENABLE_OPERATE),
+            },
+            "environment": {
+                "name": "local-mock" if identity.is_mock else "pmc",
+                "ready": space_ready,
+            },
+        }
+    )
+
+
+def api_scenarios(request: HttpRequest) -> HttpResponse:
+    """返回当前身份已授权的场景别名、资源及允许动作。"""
+    method_error = _require_method(request, ("GET",))
+    if method_error:
+        return method_error
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, new_trace_id()), exc.status)
+    try:
+        config = policy.load_config()
+        scenarios = policy.list_authorized(identity)
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, new_trace_id()), exc.status)
+    return _json({"ok": True, "space_ready": bool(config.space_id), "scenarios": scenarios})
+
+
+def api_embed_ticket(request: HttpRequest) -> HttpResponse:
+    """表单 POST：校验登录、CSRF、业务授权并签发，303 跳转到固定画布路由。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    summary = _identity_summary(identity)
+    try:
+        scenario_key = _parse_scenario_body(request)
+    except RequestError as exc:
+        append_report(
+            request,
+            scenario="unknown",
+            entry="iframe",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    try:
+        resolved = policy.authorize(identity, scenario_key)
+    except policy.PolicyError as exc:
+        append_report(
+            request,
+            scenario=scenario_key,
+            entry="iframe",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    try:
+        credential = get_user_credential(request, identity)
+        grant = get_gateway().apply_token(
+            resolved,
+            tenant_id=identity.tenant_id,
+            username=identity.username,
+            user_token=credential,
+        )
+        embed_url = build_embed_url(request, resolved, grant.token)
+    except IdentityError as exc:
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="iframe",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except GatewayError as exc:
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="iframe",
+            identity_summary=summary,
+            result="error",
+            category=exc.category,
+            http_status=exc.http_status,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except EmbedError as exc:
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="iframe",
+            identity_summary=summary,
+            result="error",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+
+    append_report(
+        request,
+        scenario=resolved.key,
+        entry="iframe",
+        identity_summary=summary,
+        result="ok",
+        category="",
+        http_status=303,
+        trace_id=trace_id,
+        detail="已签发并跳转固定画布路由，加载事件仅代表已导航，需人工核对画布",
+    )
+    logger.info("embed_ok scenario=%s tenant=%s trace=%s", resolved.key, identity.tenant_id, trace_id)
+    response = HttpResponseRedirect(embed_url)
+    response.status_code = 303
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def api_sdk_check(request: HttpRequest) -> HttpResponse:
+    """按同一身份与场景独立签发并调用 SDK 只读接口，返回脱敏核对字段。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    summary = _identity_summary(identity)
+    try:
+        scenario_key = _parse_scenario_body(request)
+    except RequestError as exc:
+        append_report(
+            request,
+            scenario="unknown",
+            entry="sdk",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    try:
+        resolved = policy.authorize(identity, scenario_key)
+        if not resolved.sdk_enabled:
+            raise policy.PolicyError("sdk_not_enabled", 403)
+    except policy.PolicyError as exc:
+        append_report(
+            request,
+            scenario=scenario_key,
+            entry="sdk",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    try:
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        grant = gateway.apply_token(
+            resolved,
+            tenant_id=identity.tenant_id,
+            username=identity.username,
+            user_token=credential,
+        )
+        fields = gateway.sdk_check(
+            resolved,
+            tenant_id=identity.tenant_id,
+            username=identity.username,
+            user_token=credential,
+            token=grant.token,
+        )
+    except IdentityError as exc:
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="sdk",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        append_report(
+            request,
+            scenario=resolved.key,
+            entry="sdk",
+            identity_summary=summary,
+            result="error",
+            category=exc.category,
+            http_status=exc.http_status,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    detail = (
+        f"资源匹配={fields.get('resource_id_matched')}，"
+        f"版本标记={'published' if fields.get('published_marker') else 'draft_or_empty'}"
+    )
+    append_report(
+        request,
+        scenario=resolved.key,
+        entry="sdk",
+        identity_summary=summary,
+        result="ok",
+        http_status=200,
+        version=str(fields.get("version") or ""),
+        trace_id=trace_id,
+        detail=redact_text(detail),
+    )
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "scenario": resolved.key,
+            "fields": fields,
+        }
+    )
+
+
+def api_report(request: HttpRequest) -> HttpResponse:
+    """导出当前会话的脱敏验收记录，或更新人工确认结论。"""
+    if request.method == "GET":
+        return _json({"ok": True, "items": get_report(request)})
+    if request.method != "POST":
+        return _json(_error_payload("method_not_allowed", new_trace_id()), 405)
+    content_type = (request.content_type or "").lower()
+    if "application/json" in content_type:
+        try:
+            data = json.loads(request.body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            return _json(_error_payload("body_invalid", new_trace_id()), 400)
+    else:
+        data = request.POST.dict()
+    if not isinstance(data, dict):
+        return _json(_error_payload("body_invalid", new_trace_id()), 400)
+    record_id = data.get("id")
+    conclusion = data.get("conclusion")
+    if not isinstance(record_id, str) or not isinstance(conclusion, str):
+        return _json(_error_payload("body_invalid", new_trace_id()), 400)
+    if not update_conclusion(request, record_id, conclusion):
+        return _json(_error_payload("report_item_invalid", new_trace_id()), 404)
+    return _json({"ok": True})
+
+
+def csrf_failure_view(request: HttpRequest, reason: str = "") -> HttpResponse:
+    """CSRF 校验失败时返回脱敏错误页，不暴露原因细节。"""
+    trace_id = new_trace_id()
+    logger.warning("csrf_failed trace=%s", trace_id)
+    return _error_response(request, category="csrf_failed", status=403, trace_id=trace_id)
+
+
+for _exempt_view in (healthz, readyz, logout_view, csrf_failure_view):
+    _exempt_view.login_exempt = True

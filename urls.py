@@ -1,0 +1,49 @@
+"""项目 URL 路由。"""
+
+from django.conf import settings
+from django.urls import include, path
+
+from lab import views
+
+urlpatterns = [
+    path("healthz", views.healthz, name="lab_healthz"),
+    path("healthz/", views.healthz),
+    path("readyz", views.readyz, name="lab_readyz"),
+    path("readyz/", views.readyz),
+    path("", views.index, name="lab_index"),
+    path("logout/", views.logout_view, name="lab_logout"),
+    path("api/me/", views.api_me, name="lab_api_me"),
+    path("api/scenarios/", views.api_scenarios, name="lab_api_scenarios"),
+    path("api/embed-ticket/", views.api_embed_ticket, name="lab_api_embed_ticket"),
+    path("api/sdk-check/", views.api_sdk_check, name="lab_api_sdk_check"),
+    path("api/report/", views.api_report, name="lab_api_report"),
+]
+
+if settings.LAB_MOCK_ALLOWED:
+    urlpatterns += [
+        path("mock/login/", views.mock_login_page, name="lab_mock_login_page"),
+        path("mock/login/submit/", views.mock_login_submit, name="lab_mock_login_submit"),
+        path("mock/logout/", views.logout_view, name="lab_mock_logout"),
+        path(
+            "mock/template/view/<int:resource_id>/",
+            views.mock_canvas,
+            {"kind": "template"},
+            name="lab_mock_template_view",
+        ),
+        path(
+            "mock/template/edit/<int:resource_id>/",
+            views.mock_canvas,
+            {"kind": "template_edit"},
+            name="lab_mock_template_edit",
+        ),
+        path(
+            "mock/taskflow/execute/<int:space_id>/",
+            views.mock_task_canvas,
+            name="lab_mock_task_view",
+        ),
+    ]
+
+if settings.LAB_MODE == "pmc":
+    urlpatterns += [
+        path("account/", include("blueapps.account.urls")),
+    ]

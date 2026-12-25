@@ -1,0 +1,29 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本地模拟登录 · BKFlow 画布验收台</title>
+  <link rel="stylesheet" href="{% static 'lab/app.css' %}">
+</head>
+<body class="page-center">
+  <div class="login-card">
+    <h1>BKFlow 画布验收台</h1>
+    <p class="notice notice-warn">本地模拟模式：仅用于离线开发与自动化测试，真实平台环境禁止使用。</p>
+    <p class="muted">请选择一个预置测试身份进入验收台。租户与角色由服务端模拟目录决定，不能在此输入其他租户或用户名。</p>
+    <form method="post" action="/mock/login/submit/" class="login-form">
+      {% csrf_token %}
+      <ul class="identity-list">
+        {% for user in users %}
+        <li>
+          <button type="submit" name="mock_user" value="{{ user.key }}" class="identity-item">
+            <span class="identity-name">{{ user.display }}</span>
+            <span class="identity-meta">租户 {{ user.tenant }} · 账号 {{ user.key }}</span>
+          </button>
+        </li>
+        {% endfor %}
+      </ul>
+    </form>
+  </div>
+</body>
+</html>

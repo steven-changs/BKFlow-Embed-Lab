@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Django 本地数据与产物
+db.sqlite3
+db.sqlite3-journal
+staticfiles/
+logs/
+*.log
+
+# 环境与凭据（真实配置只通过平台托管，不进入仓库）
+.env
+.env.*
+!.env.example
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
