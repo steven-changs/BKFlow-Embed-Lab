@@ -61,7 +61,7 @@ LAB_SCENARIOS='{"space_id":"14","scenarios":{"shared_view":{"label":"公共流�
 python manage.py runserver 127.0.0.1:8765 --noreload
 ```
 
-打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”，在“选择流程”下拉框或场景按钮中选择任意已授权流程（本示例包含模板 12/13/14/15 共 5 个场景）。多个流程可随时切换，但同一时刻只保留一个 iframe，避免同一站点下 BKFlow 的资源票据 Cookie 互相覆盖。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
+打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”，在“选择流程”下拉框中选择任意已授权流程（本示例包含模板 12/13/14/15 共 5 个场景）。多个流程可随时切换，但同一时刻只保留一个 iframe，避免同一站点下 BKFlow 的资源票据 Cookie 互相覆盖。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
 
 最近一次本地验证结果（2026-12-25）：
 
