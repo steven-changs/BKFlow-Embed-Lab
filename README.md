@@ -71,8 +71,9 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 最近一次本地验证结果（2026-12-25）：
 
 - `python manage.py check`：`System check identified no issues (0 silenced).`
-- `python manage.py test tests -v 1`：**Ran 63 tests ... OK**（全部离线，无真实平台访问）
+- `python manage.py test tests -v 1`：**Ran 71 tests ... OK**（全部离线，无真实平台访问）
 - 本地 HTTP 冒烟：`/healthz` 200、`/readyz` 200（mode=mock）、模拟登录 302、首页 200、`/api/me/` 200（tenant=canway，脱敏用户）、`/api/scenarios/` 200、嵌入表单 POST 303 到 `/mock/template/view/901/?space_id=900&token=...`、模拟画布 200 且不回显票据、SDK 对照 200（901 / 1.0.2 / published=true）、未授权场景 403（`tenant_not_allowed`）、报告 3 条且无 32 位票据泄露。
+- 本地无头浏览器端到端：15 项检查全部通过（登录跳转、概览、多流程下拉、选择后加载禁用、申请 Token 脱敏展示、加载画布导航、SDK 对照字段、权限验证页、验收记录三类事件、人工结论持久化、退出返回登录页）。
 
 ## 2. 运行模式与安全隔离
 

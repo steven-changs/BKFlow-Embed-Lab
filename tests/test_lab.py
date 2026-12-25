@@ -929,3 +929,242 @@ class TokenApplyAndLaunchTests(LabTestMixin, TestCase):
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(denied.json()["category"], "user_not_allowed")
         self.assertEqual(self.gateway().calls, [])
+
+
+class RealGatewayAdapterTests(LabTestMixin, TestCase):
+    """真实网关适配层单测（模拟 requests 响应，不访问网络）。"""
+
+    def _gateway(self):
+        from lab.gateway import RealGateway
+
+        gw = RealGateway(
+            app_code="bkflow-embed-lab",
+            app_secret="dummy-secret",
+            base_url="https://bkapi.example.com/api/bkflow-eng-svc/prod/",
+            timeout=5,
+        )
+        return gw
+
+    def _fake_response(self, status: int = 200, payload=None, json_error: bool = False):
+        class FakeResponse:
+            status_code = status
+
+            def json(self):
+                if json_error:
+                    raise ValueError("not json")
+                return payload
+
+        return FakeResponse()
+
+    def _scenario(self, kind: str = "template_view") -> ResolvedScenario:
+        info = policy.ALLOWED_KINDS[kind]
+        return ResolvedScenario(
+            key="demo",
+            label="demo",
+            kind=kind,
+            resource_type=info["resource_type"],
+            permission_type=info["permission_type"],
+            resource_id="101",
+            space_id="14",
+            sdk_enabled=True,
+            path_template=info["path"],
+        )
+
+    def _expires(self) -> str:
+        return (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+
+    def test_apply_token_request_shape_and_headers(self) -> None:
+        """apply_token 应发送固定路径、应用/用户凭据头、租户头和最小请求体。"""
+        import json as json_lib
+        from unittest.mock import MagicMock
+
+        gw = self._gateway()
+        fake_session = MagicMock()
+        fake_session.request.return_value = self._fake_response(
+            payload={
+                "result": True,
+                "code": "0",
+                "data": {
+                    "space_id": 14,
+                    "user": "alice",
+                    "resource_type": "TEMPLATE",
+                    "resource_id": "101",
+                    "token": "a" * 32,
+                    "expired_time": self._expires(),
+                },
+            }
+        )
+        gw._session = fake_session
+        grant = gw.apply_token(self._scenario(), tenant_id="canway", username="alice", user_token="user-bk-token")
+        self.assertEqual(grant.token, "a" * 32)
+        args, kwargs = fake_session.request.call_args
+        method, url = args[0], args[1]
+        self.assertEqual(method, "POST")
+        self.assertEqual(url, "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/14/apply_token/")
+        self.assertIs(kwargs["allow_redirects"], False)
+        self.assertEqual(kwargs["timeout"], 5)
+        self.assertEqual(
+            kwargs["json"],
+            {"resource_type": "TEMPLATE", "resource_id": "101", "permission_type": "VIEW"},
+        )
+        headers = kwargs["headers"]
+        self.assertEqual(headers["X-Bk-Tenant-Id"], "canway")
+        auth = json_lib.loads(headers["X-Bkapi-Authorization"])
+        self.assertEqual(auth["bk_app_code"], "bkflow-embed-lab")
+        self.assertEqual(auth["bk_app_secret"], "dummy-secret")
+        self.assertEqual(auth["bk_token"], "user-bk-token")
+
+    def test_sdk_request_paths_and_token_header(self) -> None:
+        """SDK 只读调用应带 BKFLOW-TOKEN 并访问白名单路径。"""
+        from unittest.mock import MagicMock
+
+        for kind, expected_path, data in [
+            ("template_view", "/sdk/template/101/", {"id": 101, "space_id": 14, "version": "1.0.0"}),
+            (
+                "task_view",
+                "/sdk/task/get_task_detail/101/",
+                {"id": 101, "space_id": 14, "state": "FINISHED", "extra_info": {"template_version": "1.0.0"}},
+            ),
+        ]:
+            gw = self._gateway()
+            fake_session = MagicMock()
+            fake_session.request.return_value = self._fake_response(
+                payload={"result": True, "code": 0, "data": data}
+            )
+            gw._session = fake_session
+            scenario = self._scenario(kind)
+            scenario = ResolvedScenario(
+                key=scenario.key,
+                label=scenario.label,
+                kind=scenario.kind,
+                resource_type=scenario.resource_type,
+                permission_type=scenario.permission_type,
+                resource_id=scenario.resource_id,
+                space_id=scenario.space_id,
+                sdk_enabled=True,
+                path_template=scenario.path_template,
+            )
+            result = gw.sdk_check(scenario, tenant_id="canway", username="alice", user_token="u", token="b" * 32)
+            self.assertTrue(result["ok"])
+            args, kwargs = fake_session.request.call_args
+            self.assertEqual(args[0], "GET")
+            parsed_url = urlparse(args[1])
+            self.assertEqual(parsed_url.path, "/api/bkflow-eng-svc/prod" + expected_path)
+            self.assertEqual(parsed_url.query, "space_id=14")
+            self.assertEqual(kwargs["headers"]["BKFLOW-TOKEN"], "b" * 32)
+            self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "canway")
+
+    def test_real_gateway_http_failures_mapped_and_sanitized(self) -> None:
+        """重定向、403、非 200、非 JSON、超时与连接异常应映射为脱敏分类。"""
+        import requests
+        from unittest.mock import MagicMock
+
+        cases = [
+            ({"status": 302}, "gateway_unexpected_redirect"),
+            ({"status": 403}, "gateway_forbidden"),
+            ({"status": 500}, "gateway_http_error"),
+            ({"status": 200, "json_error": True}, "gateway_malformed"),
+            ({"exc": requests.Timeout("secret-token")}, "gateway_timeout"),
+            ({"exc": requests.ConnectionError("secret-token")}, "gateway_unreachable"),
+        ]
+        for case, expected in cases:
+            gw = self._gateway()
+            fake_session = MagicMock()
+            if "exc" in case:
+                fake_session.request.side_effect = case["exc"]
+            else:
+                fake_session.request.return_value = self._fake_response(
+                    status=case.get("status", 200), payload={}, json_error=case.get("json_error", False)
+                )
+            gw._session = fake_session
+            with self.assertRaises(GatewayError) as ctx:
+                gw.apply_token(self._scenario(), tenant_id="canway", username="alice", user_token="secret-token")
+            self.assertEqual(ctx.exception.category, expected)
+            self.assertNotIn("secret-token", str(ctx.exception))
+
+
+class AdditionalLocalBoundaryTests(LabTestMixin, TestCase):
+    """补充本地可验证的边界：签发失败、策略变化、重登录清理、篡改授权。"""
+
+    def test_token_apply_gateway_failure_leaves_no_grant(self) -> None:
+        """Token 申请失败时应返回脱敏错误、记录 token 错误事件且不保存授权。"""
+        client = self.login(Client(), "canway_alice")
+        self.gateway().set_failure("result_false", "gateway")
+        resp = client.post("/api/token/apply/", {"scenario": "shared_view"}, content_type="application/json")
+        self.assertEqual(resp.status_code, 502)
+        data = resp.json()
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["category"], "gateway_business")
+        self.assertNotIn("lab_grants", client.session)
+        items = client.get("/api/report/").json()["items"]
+        self.assertEqual(items[-1]["entry"], "token")
+        self.assertEqual(items[-1]["result"], "error")
+        self.assertEqual(items[-1]["category"], "gateway_business")
+
+    def test_launch_revalidates_policy_after_grant(self) -> None:
+        """已签发 Token 在加载前仍会重新校验当前业务策略，权限变化后拒绝。"""
+        client = self.login(Client(), "canway_alice")
+        apply_resp = client.post("/api/token/apply/", {"scenario": "shared_view"}, content_type="application/json")
+        self.assertEqual(apply_resp.status_code, 200)
+        self.assertEqual(len(self.gateway().calls), 1)
+        tightened = {
+            "space_id": "900",
+            "scenarios": {
+                "shared_view": {
+                    "label": "公共流程（只读）",
+                    "kind": "template_view",
+                    "resources": {"*": "901"},
+                    "allowed_tenants": ["canway"],
+                    "allowed_roles": ["editor"],
+                    "sdk": True,
+                }
+            },
+        }
+        with override_settings(LAB_MOCK_ALLOWED=True, LAB_SCENARIOS=tightened):
+            resp = client.post("/api/embed-launch/", {"scenario": "shared_view"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["category"], "role_not_allowed")
+        self.assertNotIn("Location", resp)
+        self.assertEqual(len(self.gateway().calls), 1)
+
+    def test_relogin_clears_previous_grants(self) -> None:
+        """同一浏览器切换登录用户后，之前会话中已申请的 Token 不应继续可用。"""
+        client = self.login(Client(), "canway_alice")
+        self.assertEqual(
+            client.post("/api/token/apply/", {"scenario": "shared_view"}, content_type="application/json").status_code,
+            200,
+        )
+        client.post("/mock/login/submit/", {"mock_user": "zhongjin_alice"})
+        self.assertNotIn("lab_grants", client.session)
+        client.post("/mock/login/submit/", {"mock_user": "canway_alice"})
+        resp = client.post("/api/embed-launch/", {"scenario": "shared_view"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.json()["category"], "token_not_applied")
+
+    def test_tampered_grant_rejected(self) -> None:
+        """会话中授权记录被篡改（资源/身份/权限不匹配）时拒绝加载并清理。"""
+        client = self.login(Client(), "canway_alice")
+        client.post("/api/token/apply/", {"scenario": "shared_view"}, content_type="application/json")
+        session = client.session
+        grants = session["lab_grants"]
+        for value in grants.values():
+            value["resource_id"] = "999"
+        session["lab_grants"] = grants
+        session.save()
+        resp = client.post("/api/embed-launch/", {"scenario": "shared_view"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["category"], "grant_invalid")
+        self.assertEqual(client.session.get("lab_grants"), {})
+
+    def test_launch_rejects_extra_untrusted_fields(self) -> None:
+        """加载画布接口同样只接受 scenario，附带任意不可信字段应拒绝。"""
+        client = self.login(Client(), "canway_alice")
+        client.post("/api/token/apply/", {"scenario": "shared_view"}, content_type="application/json")
+        resp = client.post(
+            "/api/embed-launch/",
+            {"scenario": "shared_view", "tenant": "system", "url": "https://evil.example.com/"},
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["category"], "unexpected_parameter")
+        self.assertNotIn("Location", resp)

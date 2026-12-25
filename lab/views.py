@@ -283,6 +283,8 @@ def mock_login_submit(request: HttpRequest) -> HttpResponse:
             status=400,
         )
     request.session.cycle_key()
+    # 模拟登录切换用户时清理旧身份的已申请 Token，避免同一会话残留旧授权
+    request.session.pop(GRANTS_SESSION_KEY, None)
     request.session[MOCK_SESSION_KEY] = key
     return redirect("lab_index")
 

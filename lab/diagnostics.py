@@ -98,6 +98,8 @@ def append_report(
     max_items = max(1, int(getattr(settings, "LAB_REPORT_MAX_ITEMS", 100)))
     request.session[REPORT_SESSION_KEY] = items[-max_items:]
     request.session.modified = True
+    # Django 对 5xx 响应不会自动保存会话；失败事件必须在返回错误页前显式落盘
+    request.session.save()
     return record
 
 

@@ -8,7 +8,7 @@
 | 状态 | 项目 |
 | --- | --- |
 | 已开发 | 完整独立 Django + BlueApps 兼容 SaaS 源码、页面、模拟登录、模拟网关、部署文件与文档 |
-| 本地模拟通过 | 63 项离线自动化测试全部通过；本地 HTTP 冒烟流程通过 |
+| 本地模拟通过 | 71 项离线自动化测试全部通过；本地 HTTP 冒烟流程通过；本地无头浏览器端到端 15 项检查全部通过 |
 | 已部署 | **否**（未注册蓝鲸应用、未推送独立仓库、未配置流水线、未部署 PMC） |
 | PMC 实测通过 | **0 项**（所有 I01–I12 均未执行） |
 | 权限或环境阻塞 | 应用注册/全租户资格、独立仓库与流水线、网关 P0 权限、独立空间与测试资源、日志脱敏核查 |
@@ -21,7 +21,7 @@
 | 命令 | 结果 |
 | --- | --- |
 | `python manage.py check` | `System check identified no issues (0 silenced).` |
-| `python manage.py test tests -v 1` | `Ran 63 tests ... OK` · `OK` |
+| `python manage.py test tests -v 1` | `Ran 71 tests ... OK` · `OK` |
 | `python manage.py migrate --noinput` | 本地 SQLite 应用 sessions 迁移成功 |
 | `python manage.py collectstatic --noinput` | `2 static files copied` |
 | PMC 配置解析自检（dummy env，无真实请求） | `System check identified no issues`，中间件/登录跳转可加载；`/healthz` 200、`/readyz` 200（mock 配置）、未登录 `/` 302 到平台登录页 |
@@ -46,7 +46,7 @@
 
 ## 3. 离线自动化覆盖（L01–L07）
 
-测试文件：`tests/test_lab.py`（63 个测试方法，Django `TestCase`，不访问网络）。
+测试文件：`tests/test_lab.py`（71 个测试方法，Django `TestCase`，不访问网络）。
 
 | 编号 | 场景 | 状态 | 主要测试/证据 |
 | --- | --- | --- | --- |
@@ -93,9 +93,21 @@
 - 边界说明：本地 BKFlow 因 `local_settings.py` 启用 FakeUser 管理员且豁免登录，模板接口在无真实 BKFlow Token 记录时也可读取；因此本联调**只证明 iframe 跨端口嵌入与画布渲染可行**，不证明 PMC 真实用户态票据签发、权限隔离或资源可见性通过。
 - 本地权限与多标签页提示：本地 BKFlow 使用 FakeUser 管理员（system、superuser）且豁免登录，模拟 Token 不在 BKFlow 数据库中，因此 VIEW 场景仍可能进入编辑并保存（仅本地环境限制，不代表 PMC 权限行为）；BKFlow 编辑页会把打开计数写入 `localhost:8000` 的 `localStorage.tplTabStorage`，父页面移除 iframe 时不一定触发其清理逻辑，重复加载编辑画布后保存可能出现多标签页提示（仅提示，点确定可继续）。验收台已增加加载中禁用重复点击、切换/关闭时先跳转 `about:blank` 再移除 iframe；如需重置计数可在 BKFlow 来源执行 `localStorage.removeItem('tplTabStorage')`。
 - 新增自动化覆盖：`LocalBkflowOverrideTests` 2 项（本地 BKFlow 地址拼接与 CSP 放行、非法本地地址导致就绪失败）、`ReferrerPolicyAndCsrfOriginTests` 3 项（表单页面 same-origin、API/跳转 no-referrer、同源 Origin 通过 CSRF）、`TokenApplyAndLaunchTests` 7 项（脱敏签发元数据且不回显原始票据、未申请拒绝、复用已申请 Token 不重复签发、过期/身份或场景不匹配拒绝、网关故障不重试签发）；测试总数更新为 63 项，全部通过。
+- 后续本地补充（2026-12-25）：新增 `RealGatewayAdapterTests`（4 项，真实网关适配层请求头/路径/超时/重定向/异常映射与脱敏单测）与 `AdditionalLocalBoundaryTests`（5 项，Token 申请失败不留授权并记录、授权后策略收紧重新校验、重新登录清理旧 Token、篡改授权拒绝、加载接口拒绝附加字段）；修复 Django 对 5xx 响应不保存会话导致失败事件不落盘的问题；模拟登录切换用户时清理旧 Token。测试总数更新为 **71 项，全部通过**。
 - 修复记录：初版对登录页/主页也返回 `Referrer-Policy: no-referrer`，Chrome 提交表单时发送 `Origin: null` 被 Django CSRF 来源校验拒绝（`Origin checking failed - null`）。已将承载表单的页面改为 `Referrer-Policy: same-origin`，API/跳转/错误页仍为 `no-referrer`；真实浏览器行为（不篡改 Origin）复验登录与 iframe 画布渲染通过。
 
-## 7. 本地复现方式
+## 7. 本地可完成部分完成情况
+
+本次已将不依赖 PMC 的本地工作自动补齐并实测：
+
+- 自动化测试 71 项全部通过（新增真实网关适配层单测、授权后策略变化、重新登录清理、篡改授权、失败事件持久化等边界）；
+- 本地无头浏览器端到端 15 项检查全部通过：未登录跳转、模拟登录、概览卡片、多流程下拉、选择后加载禁用、申请 Token 后仅显示脱敏信息且无 32 位票据、加载画布导航到本地 BKFlow、SDK 对照脱敏结果、权限验证页 5 个场景、验收记录包含 token/iframe/sdk 三类事件且无票据泄露、人工结论持久化、退出返回登录页；
+- 本地自检：`python manage.py check` 无问题、`collectstatic` 成功、`/healthz` 200、`/readyz` 200；
+- 失败路径：Token 申请/加载失败事件在 5xx 响应下也会保存到会话脱敏记录（已修复 Django 5xx 不保存会话的问题）。
+
+仍必须依赖 PMC 才能完成的部分不变：真实蓝鲸登录与多租户身份、新应用全租户资格与网关 P0 授权、独立 global 空间与测试资源、真实 VIEW/EDIT 与跨租户隔离、PMC 域名嵌入策略与日志脱敏核查、I01–I12 回填与客户演示。
+
+## 8. 本地复现方式
 
 ```bash
 cd D:/program/project/BAK1/BKFlow-Embed-Lab
