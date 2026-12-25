@@ -27,6 +27,7 @@
 | L-06 | 切换资源/退出时 BKFlow 站点自身 `bkflow-token` Cookie 可能保留旧票据 | 本 SaaS 每次销毁并新建 iframe，由 BKFlow 页面首次初始化读取 URL 新 token 并覆盖 Cookie；旧 Cookie 残留影响需在 I07/I08 用隔离浏览器配置核实 |
 | L-07 | 首版未实现票据撤销 | 票据默认由空间配置到期（通常 1 小时）；如需主动撤销需另行申请 `revoke_token` 权限 |
 | L-08 | `app_desc.yaml` 声明 MySQL 附加资源 | 若平台模板不需要或自动注入数据库变量，按平台实际调整 `DATABASES`/addons 后重新验证 `/readyz` 与登录 |
+| L-09 | 本地未取得 PMC 开发者中心实际提供的官方 Python SaaS 项目模板 | 当前基于已安装的 `blueapps` 框架与标准 `app_desc.yaml` 约定实现；创建应用时需与平台实际模板的运行时、MySQL 变量名、登录配置项逐项对齐后再部署 |
 
 ## 3. 当前未完成工作
 

@@ -7,7 +7,7 @@
 | 项目 | 实际结果或缺口 |
 | --- | --- |
 | 日期、测试负责人角色、授权范围 | 2026-12-25；本地开发/测试阶段（无平台权限）；离线模拟与本地 HTTP 冒烟 |
-| 独立仓库、分支、提交及工作区状态 | 本地目录 `D:\program\project\BAK1\BKFlow-Embed-Lab`，独立 Git 仓库分支 `main`（初始提交见仓库记录）；远端独立私有仓库待有权限人员创建并推送 |
+| 独立仓库、分支、提交及工作区状态 | 本地目录 `D:\program\project\BAK1\BKFlow-Embed-Lab`，独立 Git 仓库分支 `main`（初始提交 `8df8b2c`）；远端独立私有仓库待有权限人员创建并推送 |
 | 运行环境、启动命令、单测命令与结果 | Python 3.12.10 / Django 4.2.30 / blueapps 4.16rc6；启动 `python manage.py runserver 127.0.0.1:8000`（生产 `bash bin/start_web.sh`）；单测 `python manage.py test tests -v 1` → 51 项通过；`manage.py check` 无问题 |
 | 新 SaaS 应用 ID、模块和测试站点根地址 | 拟用 `bkflow-embed-lab`，模块 `default`；**尚未注册**，测试站点根地址待平台分配 |
 | 构建编号、部署版本、回退版本 | 无（未接平台流水线） |
