@@ -28,6 +28,8 @@
 | L-07 | 首版未实现票据撤销 | 票据默认由空间配置到期（通常 1 小时）；如需主动撤销需另行申请 `revoke_token` 权限 |
 | L-08 | `app_desc.yaml` 声明 MySQL 附加资源 | 若平台模板不需要或自动注入数据库变量，按平台实际调整 `DATABASES`/addons 后重新验证 `/readyz` 与登录 |
 | L-09 | 本地未取得 PMC 开发者中心实际提供的官方 Python SaaS 项目模板 | 当前基于已安装的 `blueapps` 框架与标准 `app_desc.yaml` 约定实现；创建应用时需与平台实际模板的运行时、MySQL 变量名、登录配置项逐项对齐后再部署 |
+| L-10 | 本地 BKFlow 使用 FakeUser 管理员且豁免登录，模拟 Token 不写入 BKFlow 数据库 | 仅本地联调限制，VIEW 场景也可能进入编辑/保存；不得据此判断权限通过，VIEW/EDIT 与租户隔离须在 PMC 用真实 Token 验证 |
+| L-11 | BKFlow 编辑页通过 `localStorage.tplTabStorage` 统计多标签页，父页面移除 iframe 时清理不一定执行 | 保存时多标签页提示为 BKFlow 前端上游行为且仅为二次确认；验收台已禁用加载中重复点击并在切换/关闭时先导航 `about:blank`；必要时在 BKFlow 来源执行 `localStorage.removeItem('tplTabStorage')` |
 
 ## 3. 当前未完成工作
 

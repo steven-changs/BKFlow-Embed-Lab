@@ -26,7 +26,9 @@
     currentScenario: null,
     grant: null,
     canvasLoaded: false,
+    canvasLoading: false,
     iframeSeq: 0,
+    uiSeq: 0,
     activeView: "overview",
   };
 
@@ -229,11 +231,54 @@
     }
   }
 
-  function destroyCanvas() {
+  function teardownCanvas() {
     var host = byId("canvas-host");
-    if (host) {
-      host.replaceChildren();
+    if (!host) {
+      return Promise.resolve();
     }
+    var frames = Array.prototype.slice.call(host.querySelectorAll("iframe"));
+    if (!frames.length) {
+      host.replaceChildren();
+      return Promise.resolve();
+    }
+    return new Promise(function (resolve) {
+      var settled = false;
+      var left = frames.length;
+      var timer = null;
+      var finish = function () {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer) {
+          window.clearTimeout(timer);
+        }
+        host.replaceChildren();
+        resolve();
+      };
+      timer = window.setTimeout(finish, 400);
+      frames.forEach(function (frame) {
+        frame.addEventListener(
+          "load",
+          function () {
+            left -= 1;
+            if (left <= 0) {
+              finish();
+            }
+          },
+          { once: true }
+        );
+        try {
+          // 先导航到 about:blank 触发 BKFlow 页面的 unload 清理多标签页计数，再移除 iframe
+          frame.src = "about:blank";
+        } catch (err) {
+          left -= 1;
+          if (left <= 0) {
+            finish();
+          }
+        }
+      });
+    });
   }
 
   function syncCanvasButtons() {
@@ -241,13 +286,13 @@
     var canvasLoad = byId("canvas-load");
     var canvasClose = byId("canvas-close");
     if (tokenApply) {
-      tokenApply.disabled = !state.currentScenario;
+      tokenApply.disabled = !state.currentScenario || state.canvasLoading;
     }
     if (canvasLoad) {
-      canvasLoad.disabled = !(state.currentScenario && state.grant);
+      canvasLoad.disabled = !(state.currentScenario && state.grant) || state.canvasLoading;
     }
     if (canvasClose) {
-      canvasClose.disabled = !state.canvasLoaded;
+      canvasClose.disabled = !state.canvasLoaded || state.canvasLoading;
     }
   }
 
@@ -278,48 +323,69 @@
     );
   }
 
-  function resetFlowSelection(message) {
+  async function resetFlowSelection(message) {
+    var seq = ++state.uiSeq;
+    state.iframeSeq += 1;
     state.currentScenario = null;
     state.grant = null;
     state.canvasLoaded = false;
-    destroyCanvas();
+    state.canvasLoading = false;
+    setActiveScenarioButton(null);
+    syncCanvasButtons();
+    await teardownCanvas();
+    if (seq !== state.uiSeq) {
+      return;
+    }
     var host = byId("canvas-host");
     if (host) {
       host.appendChild(emptyState(message || "尚未选择流程"));
     }
-    setActiveScenarioButton(null);
     setCanvasStatus("请先选择流程并申请 Token，再加载画布。");
     setTokenState("请选择流程后点击“申请 Token”。", "");
     syncCanvasButtons();
   }
 
-  function selectFlow(scenario) {
+  async function selectFlow(scenario) {
+    var seq = ++state.uiSeq;
+    state.iframeSeq += 1;
     state.currentScenario = scenario;
     state.grant = null;
     state.canvasLoaded = false;
-    destroyCanvas();
+    state.canvasLoading = false;
+    setActiveScenarioButton(scenario.scenario);
+    syncCanvasButtons();
+    await teardownCanvas();
+    if (seq !== state.uiSeq || state.currentScenario !== scenario) {
+      return;
+    }
     var host = byId("canvas-host");
     if (host) {
       host.appendChild(emptyState("已选择流程「" + scenario.label + "」，请点击“申请 Token”"));
     }
-    setActiveScenarioButton(scenario.scenario);
     setCanvasStatus("已选择流程「" + scenario.label + "」，请先点击“申请 Token”，再加载画布。");
     renderGrantState();
     syncCanvasButtons();
   }
 
-  function closeCanvas() {
+  async function closeCanvas() {
+    var seq = ++state.uiSeq;
+    state.iframeSeq += 1;
     state.currentScenario = null;
     state.grant = null;
     state.canvasLoaded = false;
-    destroyCanvas();
+    state.canvasLoading = false;
+    setActiveScenarioButton(null);
+    syncCanvasButtons();
+    await teardownCanvas();
+    if (seq !== state.uiSeq) {
+      return;
+    }
     var host = byId("canvas-host");
     if (host) {
       host.appendChild(emptyState("画布已关闭"));
     }
     setCanvasStatus("画布已关闭，旧 iframe 已销毁；重新加载需重新选择流程并申请 Token。");
     setTokenState("画布已关闭，请选择流程后重新申请 Token。", "");
-    setActiveScenarioButton(null);
     syncCanvasButtons();
   }
 
@@ -342,6 +408,9 @@
       },
       body: JSON.stringify({ scenario: scenario.scenario }),
     });
+    if (state.currentScenario !== scenario) {
+      return;
+    }
     if (result.status === 200 && result.data && result.data.ok === true) {
       state.grant = result.data.grant;
       renderGrantState();
@@ -359,7 +428,7 @@
     loadReport();
   }
 
-  function loadCanvas() {
+  async function loadCanvas() {
     var scenario = state.currentScenario;
     var host = byId("canvas-host");
     if (!host || !embedForm || !scenario) {
@@ -369,32 +438,58 @@
       setCanvasStatus("请先点击“申请 Token”。");
       return;
     }
-    state.canvasLoaded = true;
-    destroyCanvas();
-    var seq = ++state.iframeSeq;
-    var frameName = "canvas-frame-" + seq;
+    if (state.canvasLoading) {
+      return;
+    }
+    var uiSeq = ++state.uiSeq;
+    var iframeSeq = ++state.iframeSeq;
+    state.canvasLoading = true;
+    state.canvasLoaded = false;
+    syncCanvasButtons();
+    setCanvasStatus("正在关闭旧画布并准备新画布…");
+    await teardownCanvas();
+    if (state.uiSeq !== uiSeq || state.currentScenario !== scenario || !state.grant) {
+      state.canvasLoading = false;
+      syncCanvasButtons();
+      return;
+    }
+    var frameName = "canvas-frame-" + iframeSeq;
     var iframe = document.createElement("iframe");
     iframe.className = "canvas-frame";
     iframe.name = frameName;
     iframe.title = "BKFlow 画布 - " + scenario.label;
     iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.dataset.seq = String(seq);
+    iframe.dataset.seq = String(iframeSeq);
     iframe.addEventListener("load", function () {
-      if (state.iframeSeq !== seq) {
+      if (state.iframeSeq !== iframeSeq) {
         return;
       }
+      state.canvasLoading = false;
+      state.canvasLoaded = true;
+      syncCanvasButtons();
       setCanvasStatus("已导航：load 事件仅表示导航完成，请人工核对画布版本与节点。");
       loadReport();
     });
     host.appendChild(iframe);
+    state.canvasLoaded = true;
+    syncCanvasButtons();
 
     embedForm.action = cfg.launchUrl;
     embedForm.target = frameName;
     embedScenarioInput.value = scenario.scenario;
-    byId("canvas-close").disabled = false;
     setCanvasStatus("正在使用已申请 Token 加载画布（不会重新申请）…");
     embedForm.submit();
     window.setTimeout(loadReport, 900);
+    window.setTimeout(function () {
+      if (state.iframeSeq !== iframeSeq) {
+        return;
+      }
+      if (state.canvasLoading) {
+        state.canvasLoading = false;
+        state.canvasLoaded = true;
+        syncCanvasButtons();
+      }
+    }, 5000);
   }
 
   function renderCanvasScenarios() {

@@ -91,6 +91,7 @@
   - 多流程切换：画布页提供“选择流程”下拉框，本地示例配置 5 个场景（模板 12/13/14/15）；切换到模板 12 后 iframe 渲染“全租户空间-system公共流程”画布（开始 → 消息展示 → 结束），脱敏记录为 `iframe / shared_flow_12 / ok`；
   - 两步 Token 流程：浏览器实测“选择流程 → 申请 Token → 加载画布”：选择后加载画布按钮禁用；申请后仅显示脱敏签发信息（资源 13、VIEW、有效期、票据内容已隐藏 32 位、追踪号），页面无 32 位票据泄露；加载后 iframe 渲染模板 S 画布，脱敏记录依次为 `token / shared_view / ok` 与 `iframe / shared_view / ok`。
 - 边界说明：本地 BKFlow 因 `local_settings.py` 启用 FakeUser 管理员且豁免登录，模板接口在无真实 BKFlow Token 记录时也可读取；因此本联调**只证明 iframe 跨端口嵌入与画布渲染可行**，不证明 PMC 真实用户态票据签发、权限隔离或资源可见性通过。
+- 本地权限与多标签页提示：本地 BKFlow 使用 FakeUser 管理员（system、superuser）且豁免登录，模拟 Token 不在 BKFlow 数据库中，因此 VIEW 场景仍可能进入编辑并保存（仅本地环境限制，不代表 PMC 权限行为）；BKFlow 编辑页会把打开计数写入 `localhost:8000` 的 `localStorage.tplTabStorage`，父页面移除 iframe 时不一定触发其清理逻辑，重复加载编辑画布后保存可能出现多标签页提示（仅提示，点确定可继续）。验收台已增加加载中禁用重复点击、切换/关闭时先跳转 `about:blank` 再移除 iframe；如需重置计数可在 BKFlow 来源执行 `localStorage.removeItem('tplTabStorage')`。
 - 新增自动化覆盖：`LocalBkflowOverrideTests` 2 项（本地 BKFlow 地址拼接与 CSP 放行、非法本地地址导致就绪失败）、`ReferrerPolicyAndCsrfOriginTests` 3 项（表单页面 same-origin、API/跳转 no-referrer、同源 Origin 通过 CSRF）、`TokenApplyAndLaunchTests` 7 项（脱敏签发元数据且不回显原始票据、未申请拒绝、复用已申请 Token 不重复签发、过期/身份或场景不匹配拒绝、网关故障不重试签发）；测试总数更新为 63 项，全部通过。
 - 修复记录：初版对登录页/主页也返回 `Referrer-Policy: no-referrer`，Chrome 提交表单时发送 `Origin: null` 被 Django CSRF 来源校验拒绝（`Origin checking failed - null`）。已将承载表单的页面改为 `Referrer-Policy: same-origin`，API/跳转/错误页仍为 `no-referrer`；真实浏览器行为（不篡改 Origin）复验登录与 iframe 画布渲染通过。
 

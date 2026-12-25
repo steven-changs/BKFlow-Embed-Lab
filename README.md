@@ -63,6 +63,11 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 
 打开 `http://127.0.0.1:8765/mock/login/`，选择“系统管理员”，进入“iframe 画布”，依次操作：选择流程 → 点击“申请 Token”（页面只显示脱敏签发信息）→ 点击“加载画布”（复用已申请 Token 并以 303 加载 iframe）。本示例包含模板 12/13/14/15 共 5 个场景；切换流程、关闭画布或 Token 过期后需重新申请。同一时刻只保留一个 iframe，避免同一站点下 BKFlow 的资源票据 Cookie 互相覆盖。`LAB_LOCAL_BKFLOW_URL` 仅在 mock 模式生效，PMC 模式忽略；本地验证使用模拟票据，本地 BKFlow 页面因本地 FakeUser 管理员豁免票据而正常渲染，**不能作为 PMC 签发/授权验收依据**。
 
+本地联调注意：
+
+- 本地 BKFlow 的 `local_settings.py` 使用 FakeUser 管理员（system、superuser）并豁免登录，且模拟 Token 不会写入 BKFlow 数据库；因此本地即使选择 VIEW 场景，仍可能通过 BKFlow 页面进入编辑并保存。这是本地联调环境限制，不代表 PMC 真实权限行为；VIEW/EDIT 权限边界必须在 PMC 使用真实 Token 验证。
+- BKFlow 编辑页会把打开标签页计数写入 `http://localhost:8000` 的 `localStorage.tplTabStorage`（按用户/空间/模板计数），父页面移除 iframe 时不一定触发其清理逻辑，因此重复加载编辑画布后保存时可能出现“当前流程模板在浏览器多个标签页打开”提示（仅提示，点确定可继续保存）。如需重置该计数，请在 BKFlow 站点来源下执行 `localStorage.removeItem('tplTabStorage')` 或清除该站点数据。验收台已禁用加载中的重复点击，并在切换/关闭时先导航到 `about:blank` 再移除 iframe。
+
 最近一次本地验证结果（2026-12-25）：
 
 - `python manage.py check`：`System check identified no issues (0 silenced).`
