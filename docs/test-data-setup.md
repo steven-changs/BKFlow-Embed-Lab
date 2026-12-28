@@ -56,6 +56,18 @@
 }
 ```
 
+已新增的普通测试用户（`viewer` 角色；保留原有管理员/编辑者条目后追加到 `LAB_USERS`）：
+
+```json
+{
+  "system-normal1": {"tenant_id": "system", "roles": ["viewer"]},
+  "canway-normal1": {"tenant_id": "canway", "roles": ["viewer"]},
+  "zhongjin-normal1": {"tenant_id": "zhongjin", "roles": ["viewer"]}
+}
+```
+
+说明：`LAB_USERS` 只需要用户名、可信租户与验收台角色；用户姓名由蓝鲸登录态的 `display_name`/`nickname` 提供，邮箱不参与本应用鉴权，无需写入环境变量。若这三名普通用户需要全局创建/删除/授权能力，将角色调整为 `["editor", "viewer"]` 或修改 `LAB_PROVISION_ROLES`；否则可由同租户 `editor`/`space_admin` 在流程列表页按流程授予查看或编辑权限。
+
 规则：
 
 - 用户名不在 `LAB_USERS` 中 → 拒绝（`user_not_allowed`）；

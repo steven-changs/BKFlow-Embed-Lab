@@ -1891,6 +1891,35 @@ class TemplateCrudAndGrantTests(LabTestMixin, TestCase):
         self.assertEqual(TemplateGrant.objects.filter(template_id="911").count(), 0)
 
     @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_normal_users_resolve_in_own_tenant_and_can_be_granted(self) -> None:
+        """新增的普通用户按各自租户解析，且可作为同租户授权目标。"""
+        for key, tenant in (
+            ("system-normal1", "system"),
+            ("canway-normal1", "canway"),
+            ("zhongjin-normal1", "zhongjin"),
+        ):
+            client = self.login(Client(), key)
+            me = client.get("/api/me/").json()
+            self.assertTrue(me["ok"])
+            self.assertEqual(me["tenant"], tenant)
+            self.assertEqual(me["user"]["roles"], ["viewer"])
+            self.assertFalse(me["features"]["provision"])
+
+        editor = self.login(Client(), "canway_editor")
+        usernames = [item["username"] for item in editor.get("/api/template-list/users/").json()["users"]]
+        self.assertIn("canway-normal1", usernames)
+        grant = self.post_json(
+            editor,
+            "/api/template-list/grant/",
+            {"template_id": "911", "username": "canway-normal1", "permission": "edit"},
+        )
+        self.assertEqual(grant.status_code, 200)
+        normal = self.login(Client(), "canway-normal1")
+        items = {item["id"]: item for item in normal.get("/api/template-list/").json()["templates"]}
+        self.assertTrue(items["911"]["can_edit"])
+        self.assertEqual(items["911"]["grant_permission"], "edit")
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
     def test_list_capabilities_for_manager_and_viewer(self) -> None:
         """列表接口返回逐流程可编辑/可删除/可授权与授权人数。"""
         editor = self.login(Client(), "canway_editor")

@@ -35,6 +35,27 @@ MOCK_DIRECTORY: dict[str, dict] = {
         "tenant_id": "zhongjin",
         "is_active": True,
     },
+    "system-normal1": {
+        "username": "system-normal1",
+        "stable_id": "sys-normal1-001",
+        "display_name": "system-normal1",
+        "tenant_id": "system",
+        "is_active": True,
+    },
+    "canway-normal1": {
+        "username": "canway-normal1",
+        "stable_id": "cw-normal1-001",
+        "display_name": "canway-normal1",
+        "tenant_id": "canway",
+        "is_active": True,
+    },
+    "zhongjin-normal1": {
+        "username": "zhongjin-normal1",
+        "stable_id": "zj-normal1-001",
+        "display_name": "zhongjin-normal1",
+        "tenant_id": "zhongjin",
+        "is_active": True,
+    },
     "outsider": {
         "username": "outsider",
         "stable_id": "out-001",
@@ -64,12 +85,23 @@ MOCK_ALLOWLIST: dict[str, dict] = {
     "canway_alice": {"tenant_id": "canway", "roles": ["viewer"]},
     "canway_editor": {"tenant_id": "canway", "roles": ["editor", "viewer"]},
     "zhongjin_alice": {"tenant_id": "zhongjin", "roles": ["viewer"]},
+    "system-normal1": {"tenant_id": "system", "roles": ["viewer"]},
+    "canway-normal1": {"tenant_id": "canway", "roles": ["viewer"]},
+    "zhongjin-normal1": {"tenant_id": "zhongjin", "roles": ["viewer"]},
     "disabled_user": {"tenant_id": "canway", "roles": ["viewer"]},
     "no_tenant_user": {"tenant_id": "canway", "roles": ["viewer"]},
 }
 
 # 模拟登录页可选的已授权活跃身份。
-MOCK_LOGIN_CHOICES = ["system_admin", "canway_alice", "canway_editor", "zhongjin_alice"]
+MOCK_LOGIN_CHOICES = [
+    "system_admin",
+    "canway_alice",
+    "canway_editor",
+    "zhongjin_alice",
+    "system-normal1",
+    "canway-normal1",
+    "zhongjin-normal1",
+]
 
 # 与真实 LAB_SCENARIOS 结构完全一致的场景配置。
 MOCK_SCENARIOS: dict = {
