@@ -12,9 +12,16 @@
      data-mock="{{ is_mock|yesno:'true,false' }}"
      data-list-url="{% url 'lab_api_template_list' %}"
      data-open-url="{% url 'lab_api_template_list_open' %}"
+     data-edit-url="{% url 'lab_api_template_list_edit' %}"
      data-create-url="{% url 'lab_api_template_list_create' %}"
      data-copy-url="{% url 'lab_api_template_list_copy' %}"
-     data-task-url="{% url 'lab_api_template_list_task' %}">
+     data-task-url="{% url 'lab_api_template_list_task' %}"
+     data-update-url="{% url 'lab_api_template_list_update' %}"
+     data-delete-url="{% url 'lab_api_template_list_delete' %}"
+     data-users-url="{% url 'lab_api_template_list_users' %}"
+     data-grants-url="{% url 'lab_api_template_list_grants' %}"
+     data-grant-url="{% url 'lab_api_template_list_grant' %}"
+     data-revoke-url="{% url 'lab_api_template_list_revoke' %}">
   <header class="topbar">
     <div class="brand">
       <span class="brand-main">BKFlow 画布验收台 · 流程列表</span>
@@ -42,7 +49,7 @@
     <main class="main">
       <div class="panel-head">
         <h1>流程列表</h1>
-        <p class="muted">后端使用当前登录用户的蓝鲸登录态和真实租户调用 BKFlow 网关模板列表接口，仅展示当前租户可见的流程；每行可申请只读 Token 并加载固定 iframe 画布。</p>
+        <p class="muted">后端使用当前登录用户的蓝鲸登录态和真实租户调用 BKFlow 网关模板列表接口，仅展示当前租户可见的流程；可查看画布、编辑、重命名、复制、创建任务、删除流程，并授权给本租户其他用户。</p>
       </div>
       <div class="toolbar">
         <div class="toolbar-actions">
@@ -52,6 +59,43 @@
       </div>
       <div class="status-line" id="template-list-status">正在加载流程列表…</div>
       <div class="template-action-result" id="template-action-result" hidden></div>
+      <div class="manage-panel" id="template-rename-panel" hidden>
+        <h2>重命名流程</h2>
+        <p class="muted" id="template-rename-target"></p>
+        <div class="manage-form">
+          <label class="field">
+            <span>流程名称</span>
+            <input type="text" id="template-rename-name" maxlength="128" autocomplete="off">
+          </label>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-primary" id="template-rename-save">保存</button>
+            <button type="button" class="btn" id="template-rename-cancel">取消</button>
+          </div>
+        </div>
+      </div>
+      <div class="manage-panel" id="template-grant-panel" hidden>
+        <h2>流程授权 <span class="muted" id="template-grant-target"></span></h2>
+        <p class="muted">仅可授权给当前租户内的其他有效用户；授权记录保存在验收台本地，被授权用户登录后可按授权级别查看或编辑该流程。</p>
+        <div class="manage-form">
+          <label class="field">
+            <span>同租户用户</span>
+            <select id="template-grant-user"></select>
+          </label>
+          <label class="field">
+            <span>权限</span>
+            <select id="template-grant-permission">
+              <option value="view">查看</option>
+              <option value="edit">编辑</option>
+            </select>
+          </label>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-primary" id="template-grant-add">添加授权</button>
+            <button type="button" class="btn" id="template-grant-close">关闭</button>
+          </div>
+        </div>
+        <div class="status-line" id="template-grant-status"></div>
+        <ul class="grant-list" id="template-grant-list"></ul>
+      </div>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
@@ -68,7 +112,7 @@
         </table>
       </div>
       <div class="canvas-host template-canvas-host" id="template-canvas-host">
-        <div class="empty-state" id="template-canvas-empty">请选择流程并点击“申请 Token 并加载画布”</div>
+        <div class="empty-state" id="template-canvas-empty">请选择流程并点击“查看画布”或“编辑流程”</div>
         <iframe name="template-canvas-frame"
                 id="template-canvas-frame"
                 class="canvas-frame"

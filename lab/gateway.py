@@ -185,6 +185,36 @@ def parse_created_resource(
     )
 
 
+def parse_updated_template(
+    payload: Any,
+    *,
+    template_id: str,
+    space_id: str,
+    tenant_id: str,
+) -> ProvisionResult:
+    """校验更新流程响应，只返回资源编号与名称等最小字段。"""
+    data = check_business_payload(payload, target="gateway")
+    raw_id = data.get("id")
+    if not isinstance(raw_id, int) or raw_id <= 0:
+        raise GatewayError("gateway_resource_invalid", 502, 200)
+    if str(raw_id) != str(template_id):
+        raise GatewayError("gateway_resource_mismatch", 502, 200)
+    returned_space = data.get("space_id")
+    if returned_space is not None and str(returned_space) != str(space_id):
+        raise GatewayError("gateway_space_mismatch", 502, 200)
+    returned_tenant = data.get("tenant_id")
+    if isinstance(returned_tenant, str) and returned_tenant != tenant_id:
+        raise GatewayError("gateway_tenant_mismatch", 502, 200)
+    name = data.get("name") if isinstance(data.get("name"), str) else ""
+    return ProvisionResult(
+        resource_type="TEMPLATE",
+        resource_id=str(raw_id),
+        space_id=str(space_id),
+        name=name,
+        tenant_id=tenant_id,
+    )
+
+
 def sanitize_template_list(data: Any, *, request_tenant: str) -> list[dict]:
     """只返回流程列表页面所需的脱敏字段，不返回流程树、配置或原始响应。"""
     if not isinstance(data, list):
@@ -527,6 +557,52 @@ class RealGateway:
             username=username,
         )
 
+    def update_template(
+        self,
+        *,
+        space_id: str,
+        template_id: str,
+        name: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        """以当前用户身份修改本租户流程名称。"""
+        _, payload = self._request(
+            "POST",
+            f"space/{space_id}/update_template/{template_id}/",
+            tenant_id=tenant_id,
+            user_token=user_token,
+            body={"name": name},
+        )
+        return parse_updated_template(
+            payload,
+            template_id=template_id,
+            space_id=space_id,
+            tenant_id=tenant_id,
+        )
+
+    def delete_template(
+        self,
+        *,
+        space_id: str,
+        template_id: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> None:
+        """以当前用户身份删除本租户流程；被引用时返回可归类冲突。"""
+        _, payload = self._request(
+            "POST",
+            f"space/{space_id}/delete_template/{template_id}/",
+            tenant_id=tenant_id,
+            user_token=user_token,
+            body={},
+        )
+        if isinstance(payload, dict) and payload.get("result") is False:
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            if data.get("parent_templates") or data.get("decision_templates"):
+                raise GatewayError("template_delete_referenced", 409, 200)
+        check_business_payload(payload, target="gateway")
+
     def create_task(
         self,
         *,
@@ -567,11 +643,15 @@ class MockGateway:
         self.calls: list[dict] = []
         self.failure_mode = ""
         self.failure_target = ""
+        self._templates_by_tenant: dict[str, list[dict]] = {}
+        self._next_template_ids: dict[str, int] = {}
 
     def reset(self) -> None:
         self.calls.clear()
         self.failure_mode = ""
         self.failure_target = ""
+        self._templates_by_tenant.clear()
+        self._next_template_ids.clear()
 
     def set_failure(self, mode: str, target: str = "") -> None:
         self.failure_mode = mode
@@ -656,17 +736,7 @@ class MockGateway:
             username=username,
         )
 
-    def list_templates(self, *, space_id: str, tenant_id: str, user_token: str) -> list[dict]:
-        self.calls.append(
-            {
-                "method": "template_list",
-                "space_id": str(space_id),
-                "tenant_id": tenant_id,
-            }
-        )
-        mode = self._active_failure("gateway")
-        if mode:
-            self._raise_failure(mode, "gateway")
+    def _base_templates(self, tenant_id: str) -> list[dict]:
         items = [
             {
                 "id": "901",
@@ -690,6 +760,36 @@ class MockGateway:
                 {"id": "921", "name": "zhongjin 私有副本", "tenant": "zhongjin", "version": "1.0.0", "is_enabled": True, "shared": False}
             )
         return items
+
+    def _tenant_templates(self, tenant_id: str) -> list[dict]:
+        if tenant_id not in self._templates_by_tenant:
+            self._templates_by_tenant[tenant_id] = self._base_templates(tenant_id)
+        return self._templates_by_tenant[tenant_id]
+
+    def _allocate_template_id(self, tenant_id: str) -> str:
+        start = {"canway": 912, "zhongjin": 922}.get(tenant_id, 932)
+        next_id = self._next_template_ids.get(tenant_id, start)
+        self._next_template_ids[tenant_id] = next_id + 1
+        return str(next_id)
+
+    def _find_template(self, tenant_id: str, template_id: str) -> dict | None:
+        for item in self._tenant_templates(tenant_id):
+            if item["id"] == str(template_id):
+                return item
+        return None
+
+    def list_templates(self, *, space_id: str, tenant_id: str, user_token: str) -> list[dict]:
+        self.calls.append(
+            {
+                "method": "template_list",
+                "space_id": str(space_id),
+                "tenant_id": tenant_id,
+            }
+        )
+        mode = self._active_failure("gateway")
+        if mode:
+            self._raise_failure(mode, "gateway")
+        return [dict(item) for item in self._tenant_templates(tenant_id)]
 
     def sdk_check(
         self,
@@ -765,7 +865,17 @@ class MockGateway:
         mode = self._active_failure("provision")
         if mode:
             self._raise_failure(mode, "provision")
-        resource_id = {"canway": "912", "zhongjin": "922"}.get(tenant_id, "932")
+        resource_id = self._allocate_template_id(tenant_id)
+        self._tenant_templates(tenant_id).append(
+            {
+                "id": resource_id,
+                "name": name,
+                "tenant": tenant_id,
+                "version": "1.0.0",
+                "is_enabled": True,
+                "shared": False,
+            }
+        )
         return ProvisionResult(
             resource_type="TEMPLATE",
             resource_id=resource_id,
@@ -796,7 +906,19 @@ class MockGateway:
         mode = self._active_failure("provision")
         if mode:
             self._raise_failure(mode, "provision")
-        resource_id = {"canway": "913", "zhongjin": "923"}.get(tenant_id, "933")
+        if self._find_template(tenant_id, source_template_id) is None:
+            raise GatewayError("gateway_business", 502, 200)
+        resource_id = self._allocate_template_id(tenant_id)
+        self._tenant_templates(tenant_id).append(
+            {
+                "id": resource_id,
+                "name": name,
+                "tenant": tenant_id,
+                "version": "1.0.0",
+                "is_enabled": True,
+                "shared": False,
+            }
+        )
         return ProvisionResult(
             resource_type="TEMPLATE",
             resource_id=resource_id,
@@ -804,6 +926,62 @@ class MockGateway:
             name=name,
             tenant_id=tenant_id,
         )
+
+    def update_template(
+        self,
+        *,
+        space_id: str,
+        template_id: str,
+        name: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        self.calls.append(
+            {
+                "method": "update_template",
+                "space_id": str(space_id),
+                "template_id": str(template_id),
+                "tenant_id": tenant_id,
+            }
+        )
+        mode = self._active_failure("provision")
+        if mode:
+            self._raise_failure(mode, "provision")
+        target = self._find_template(tenant_id, template_id)
+        if target is None or target.get("tenant") != tenant_id:
+            raise GatewayError("gateway_business", 502, 200)
+        target["name"] = name
+        return ProvisionResult(
+            resource_type="TEMPLATE",
+            resource_id=str(template_id),
+            space_id=str(space_id),
+            name=name,
+            tenant_id=tenant_id,
+        )
+
+    def delete_template(
+        self,
+        *,
+        space_id: str,
+        template_id: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> None:
+        self.calls.append(
+            {
+                "method": "delete_template",
+                "space_id": str(space_id),
+                "template_id": str(template_id),
+                "tenant_id": tenant_id,
+            }
+        )
+        mode = self._active_failure("provision")
+        if mode:
+            self._raise_failure(mode, "provision")
+        target = self._find_template(tenant_id, template_id)
+        if target is None or target.get("tenant") != tenant_id:
+            raise GatewayError("gateway_business", 502, 200)
+        self._tenant_templates(tenant_id).remove(target)
 
     def create_task(
         self,

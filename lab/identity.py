@@ -154,6 +154,68 @@ def resolve_identity(request: HttpRequest) -> Identity:
     return _resolve_pmc_identity(request)
 
 
+def list_tenant_users(identity: Identity) -> list[dict]:
+    """列出当前身份租户内可用的其他用户，供流程授权选择。
+
+    只返回验收名单中有效的同租户用户；不泄露其他租户或名单外用户。
+    """
+    users: list[dict] = []
+
+    def append_user(username: str, raw_roles: Any) -> None:
+        roles = sorted({role for role in raw_roles if role in VALID_ROLES}) if isinstance(raw_roles, list) else []
+        if username == identity.username or not roles:
+            return
+        users.append({"username": username, "roles": roles})
+
+    if identity.is_mock:
+        for key, user in MOCK_DIRECTORY.items():
+            username = user.get("username", "")
+            if not user.get("is_active") or user.get("tenant_id") != identity.tenant_id:
+                continue
+            entry = MOCK_ALLOWLIST.get(username)
+            if not isinstance(entry, dict) or entry.get("tenant_id") != identity.tenant_id:
+                continue
+            append_user(username, entry.get("roles"))
+    else:
+        allowlist = getattr(settings, "LAB_USERS", None)
+        if isinstance(allowlist, dict):
+            for username, entry in allowlist.items():
+                if not isinstance(username, str) or not isinstance(entry, dict):
+                    continue
+                if entry.get("tenant_id") != identity.tenant_id:
+                    continue
+                append_user(username, entry.get("roles"))
+
+    users.sort(key=lambda item: item["username"])
+    return users
+
+
+def is_tenant_user(identity: Identity, username: str) -> bool:
+    """校验目标用户名是否为当前租户的有效用户。"""
+    if not isinstance(username, str) or not username.strip() or username != username.strip():
+        return False
+    if identity.is_mock:
+        for user in MOCK_DIRECTORY.values():
+            if not user.get("is_active") or user.get("username") != username:
+                continue
+            if user.get("tenant_id") != identity.tenant_id:
+                return False
+            entry = MOCK_ALLOWLIST.get(username)
+            if not isinstance(entry, dict) or entry.get("tenant_id") != identity.tenant_id:
+                return False
+            raw_roles = entry.get("roles")
+            return isinstance(raw_roles, list) and any(role in VALID_ROLES for role in raw_roles)
+        return False
+    allowlist = getattr(settings, "LAB_USERS", None)
+    if not isinstance(allowlist, dict):
+        return False
+    entry = allowlist.get(username)
+    if not isinstance(entry, dict) or entry.get("tenant_id") != identity.tenant_id:
+        return False
+    raw_roles = entry.get("roles")
+    return isinstance(raw_roles, list) and any(role in VALID_ROLES for role in raw_roles)
+
+
 def get_user_credential(request: HttpRequest, identity: Identity) -> str:
     """取得调用网关所需的当前用户登录凭据，仅在服务端内存中使用。
 

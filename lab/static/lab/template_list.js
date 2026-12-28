@@ -10,9 +10,16 @@
     mock: root.dataset.mock === "true",
     listUrl: root.dataset.listUrl,
     openUrl: root.dataset.openUrl,
+    editUrl: root.dataset.editUrl,
     createUrl: root.dataset.createUrl,
     copyUrl: root.dataset.copyUrl,
     taskUrl: root.dataset.taskUrl,
+    updateUrl: root.dataset.updateUrl,
+    deleteUrl: root.dataset.deleteUrl,
+    usersUrl: root.dataset.usersUrl,
+    grantsUrl: root.dataset.grantsUrl,
+    grantUrl: root.dataset.grantUrl,
+    revokeUrl: root.dataset.revokeUrl,
   };
 
   var body = document.getElementById("template-list-body");
@@ -23,9 +30,28 @@
   var templateInput = document.getElementById("template-open-id");
   var frame = document.getElementById("template-canvas-frame");
   var emptyNode = document.getElementById("template-canvas-empty");
+
+  var renamePanel = document.getElementById("template-rename-panel");
+  var renameTarget = document.getElementById("template-rename-target");
+  var renameInput = document.getElementById("template-rename-name");
+  var renameSave = document.getElementById("template-rename-save");
+  var renameCancel = document.getElementById("template-rename-cancel");
+
+  var grantPanel = document.getElementById("template-grant-panel");
+  var grantTarget = document.getElementById("template-grant-target");
+  var grantUserSelect = document.getElementById("template-grant-user");
+  var grantPermissionSelect = document.getElementById("template-grant-permission");
+  var grantAdd = document.getElementById("template-grant-add");
+  var grantClose = document.getElementById("template-grant-close");
+  var grantStatus = document.getElementById("template-grant-status");
+  var grantList = document.getElementById("template-grant-list");
+
   var pendingOpen = false;
   var canManage = false;
   var busy = false;
+  var activeTemplateId = "";
+  var renameTemplateId = "";
+  var grantTemplateId = "";
 
   function setStatus(text, isError) {
     if (!statusNode) {
@@ -36,6 +62,18 @@
       statusNode.classList.add("notice-error");
     } else {
       statusNode.classList.remove("notice-error");
+    }
+  }
+
+  function setGrantStatus(text, isError) {
+    if (!grantStatus) {
+      return;
+    }
+    grantStatus.textContent = text;
+    if (isError) {
+      grantStatus.classList.add("notice-error");
+    } else {
+      grantStatus.classList.remove("notice-error");
     }
   }
 
@@ -53,14 +91,56 @@
     return td;
   }
 
-  function setManageButtonsDisabled(disabled) {
+  function setBusyState(disabled) {
     if (createButton) {
       createButton.disabled = disabled;
+    }
+    if (renameSave) {
+      renameSave.disabled = disabled;
+    }
+    if (grantAdd) {
+      grantAdd.disabled = disabled;
     }
     document.querySelectorAll(".template-manage-btn").forEach(function (button) {
       if (!button.dataset.noVersion) {
         button.disabled = disabled;
       }
+    });
+    document.querySelectorAll(".grant-revoke-btn").forEach(function (button) {
+      button.disabled = disabled;
+    });
+  }
+
+  function errorText(data, response) {
+    var category = data && data.category ? data.category : (response ? response.status : "network_error");
+    var trace = data && data.trace_id ? " · 追踪号 " + data.trace_id : "";
+    var message = data && data.message ? "（" + data.message + "）" : "";
+    return category + message + trace;
+  }
+
+  async function requestJson(url, options) {
+    var response = null;
+    var data = null;
+    try {
+      response = await fetch(url, options);
+      data = await response.json();
+    } catch (err) {
+      data = null;
+    }
+    return { response: response, data: data };
+  }
+
+  async function postJson(url, payload) {
+    return requestJson(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-CSRFToken": csrfToken(),
+      },
+      body: JSON.stringify(payload || {}),
+      credentials: "same-origin",
+      cache: "no-store",
     });
   }
 
@@ -99,8 +179,8 @@
     resultNode.appendChild(dl);
 
     var hints = {
-      create: "新流程已创建并发布 1.0.0；列表已刷新，可直接打开画布或继续复制/创建任务。",
-      copy: "副本流程已创建并发布 1.0.0；列表已刷新，可直接打开画布或继续创建任务。",
+      create: "新流程已创建，正在进入流程编辑页面；请在 iframe 中继续编辑并发布。",
+      copy: "副本流程已创建，正在进入流程编辑页面；请在 iframe 中继续编辑并发布。",
       task: "任务已创建但未启动；任务编号可用于 task_view 场景配置或后续查看。",
     };
     var hint = document.createElement("p");
@@ -109,18 +189,288 @@
     resultNode.appendChild(hint);
   }
 
-  function openTemplate(templateId) {
+  function openTemplate(templateId, mode) {
     if (!form || !templateInput || !frame) {
       return;
     }
+    form.action = mode === "edit" ? cfg.editUrl : cfg.openUrl;
     templateInput.value = templateId;
+    activeTemplateId = templateId;
     frame.hidden = false;
     if (emptyNode) {
       emptyNode.hidden = true;
     }
     pendingOpen = true;
-    setStatus("正在申请 Token 并加载模板 " + templateId + " …");
+    setStatus(mode === "edit" ? "正在申请 EDIT Token 并加载流程编辑画布…" : "正在申请 Token 并加载流程画布…");
     form.submit();
+  }
+
+  function openRenamePanel(item) {
+    if (!renamePanel || !renameInput) {
+      return;
+    }
+    renameTemplateId = item.id;
+    if (renameTarget) {
+      renameTarget.textContent = "流程 " + item.id + " · 当前名称：" + item.name;
+    }
+    renameInput.value = item.name || "";
+    renamePanel.hidden = false;
+    renameInput.focus();
+    renameInput.select();
+  }
+
+  function closeRenamePanel() {
+    renameTemplateId = "";
+    if (renamePanel) {
+      renamePanel.hidden = true;
+    }
+  }
+
+  async function submitRename() {
+    if (busy || !renameTemplateId || !renameInput) {
+      return;
+    }
+    var name = renameInput.value.trim();
+    if (!name) {
+      setStatus("重命名失败：流程名称不能为空", true);
+      return;
+    }
+    var templateId = renameTemplateId;
+    busy = true;
+    setBusyState(true);
+    setStatus("正在重命名流程…");
+    var result = await postJson(cfg.updateUrl, { template_id: templateId, name: name });
+    try {
+      if (result.response && result.response.status === 200 && result.data && result.data.ok === true) {
+        closeRenamePanel();
+        await loadTemplates();
+        setStatus("流程 " + templateId + " 已重命名为：" + result.data.updated.name);
+      } else {
+        setStatus("重命名失败：" + errorText(result.data, result.response), true);
+      }
+    } finally {
+      busy = false;
+      setBusyState(false);
+    }
+  }
+
+  async function deleteTemplate(item) {
+    if (busy) {
+      return;
+    }
+    if (!window.confirm("确认删除流程 " + item.id + "（" + item.name + "）？该操作不可恢复。")) {
+      return;
+    }
+    busy = true;
+    setBusyState(true);
+    setStatus("正在删除流程 " + item.id + " …");
+    var result = await postJson(cfg.deleteUrl, { template_id: item.id });
+    try {
+      if (result.response && result.response.status === 200 && result.data && result.data.ok === true) {
+        if (activeTemplateId === item.id && frame) {
+          frame.src = "about:blank";
+          frame.hidden = true;
+          if (emptyNode) {
+            emptyNode.hidden = false;
+          }
+          activeTemplateId = "";
+        }
+        if (renameTemplateId === item.id) {
+          closeRenamePanel();
+        }
+        if (grantTemplateId === item.id) {
+          closeGrantPanel();
+        }
+        await loadTemplates();
+        setStatus("流程 " + item.id + " 已删除。");
+      } else {
+        setStatus("删除失败：" + errorText(result.data, result.response), true);
+      }
+    } finally {
+      busy = false;
+      setBusyState(false);
+    }
+  }
+
+  function renderGrants(items) {
+    if (!grantList) {
+      return;
+    }
+    grantList.replaceChildren();
+    if (!items.length) {
+      var empty = document.createElement("li");
+      empty.className = "muted";
+      empty.textContent = "暂无授权记录";
+      grantList.appendChild(empty);
+      return;
+    }
+    items.forEach(function (grant) {
+      var li = document.createElement("li");
+      li.className = "grant-item";
+      var text = document.createElement("span");
+      text.textContent = grant.username + " · " + (grant.permission === "edit" ? "编辑" : "查看");
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn grant-revoke-btn";
+      button.textContent = "解除授权";
+      button.addEventListener("click", function () {
+        revokeGrant(grant.username);
+      });
+      li.appendChild(text);
+      li.appendChild(button);
+      grantList.appendChild(li);
+    });
+  }
+
+  async function loadGrants() {
+    if (!grantTemplateId) {
+      return;
+    }
+    var result = await requestJson(
+      cfg.grantsUrl + "?template_id=" + encodeURIComponent(grantTemplateId),
+      {
+        method: "GET",
+        headers: { "Accept": "application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
+      }
+    );
+    if (result.response && result.response.status === 200 && result.data && result.data.ok === true) {
+      renderGrants(Array.isArray(result.data.grants) ? result.data.grants : []);
+    } else {
+      setGrantStatus("授权列表加载失败：" + errorText(result.data, result.response), true);
+    }
+  }
+
+  async function loadGrantUsers() {
+    if (!grantUserSelect) {
+      return;
+    }
+    grantUserSelect.replaceChildren();
+    var result = await requestJson(cfg.usersUrl, {
+      method: "GET",
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!result.response || result.response.status !== 200 || !result.data || result.data.ok !== true) {
+      var failed = document.createElement("option");
+      failed.value = "";
+      failed.textContent = "用户列表加载失败";
+      grantUserSelect.appendChild(failed);
+      setGrantStatus("用户列表加载失败：" + errorText(result.data, result.response), true);
+      if (grantAdd) {
+        grantAdd.disabled = true;
+      }
+      return;
+    }
+    var users = Array.isArray(result.data.users) ? result.data.users : [];
+    if (!users.length) {
+      var empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "当前租户暂无可授权的其他用户";
+      grantUserSelect.appendChild(empty);
+      if (grantAdd) {
+        grantAdd.disabled = true;
+      }
+      return;
+    }
+    users.forEach(function (user) {
+      var option = document.createElement("option");
+      option.value = user.username;
+      var roles = Array.isArray(user.roles) ? user.roles.join("/") : "";
+      option.textContent = user.username + (roles ? "（" + roles + "）" : "");
+      grantUserSelect.appendChild(option);
+    });
+    if (grantAdd) {
+      grantAdd.disabled = false;
+    }
+  }
+
+  async function openGrantPanel(item) {
+    if (!grantPanel) {
+      return;
+    }
+    grantTemplateId = item.id;
+    if (grantTarget) {
+      grantTarget.textContent = "流程 " + item.id + " · " + item.name;
+    }
+    grantPanel.hidden = false;
+    setGrantStatus("正在加载同租户用户与授权记录…");
+    if (grantList) {
+      grantList.replaceChildren();
+    }
+    await Promise.all([loadGrantUsers(), loadGrants()]);
+    if (!grantStatus.classList.contains("notice-error")) {
+      setGrantStatus("请选择同租户用户与权限后添加授权。");
+    }
+  }
+
+  function closeGrantPanel() {
+    grantTemplateId = "";
+    if (grantPanel) {
+      grantPanel.hidden = true;
+    }
+    if (grantList) {
+      grantList.replaceChildren();
+    }
+    setGrantStatus("");
+  }
+
+  async function addGrant() {
+    if (busy || !grantTemplateId || !grantUserSelect || !grantPermissionSelect) {
+      return;
+    }
+    var username = grantUserSelect.value;
+    if (!username) {
+      setGrantStatus("请选择有效的同租户用户", true);
+      return;
+    }
+    var permission = grantPermissionSelect.value;
+    busy = true;
+    setBusyState(true);
+    setGrantStatus("正在保存授权…");
+    var result = await postJson(cfg.grantUrl, {
+      template_id: grantTemplateId,
+      username: username,
+      permission: permission,
+    });
+    try {
+      if (result.response && result.response.status === 200 && result.data && result.data.ok === true) {
+        renderGrants(Array.isArray(result.data.grants) ? result.data.grants : []);
+        await loadTemplates();
+        setGrantStatus("已授权 " + username + "：" + (permission === "edit" ? "编辑" : "查看"));
+      } else {
+        setGrantStatus("授权失败：" + errorText(result.data, result.response), true);
+      }
+    } finally {
+      busy = false;
+      setBusyState(false);
+    }
+  }
+
+  async function revokeGrant(username) {
+    if (busy || !grantTemplateId) {
+      return;
+    }
+    busy = true;
+    setBusyState(true);
+    setGrantStatus("正在解除授权…");
+    var result = await postJson(cfg.revokeUrl, { template_id: grantTemplateId, username: username });
+    try {
+      if (result.response && result.response.status === 200 && result.data && result.data.ok === true) {
+        renderGrants(Array.isArray(result.data.grants) ? result.data.grants : []);
+        await loadTemplates();
+        setGrantStatus(
+          result.data.revoked ? "已解除 " + username + " 的授权" : "授权记录不存在或已解除"
+        );
+      } else {
+        setGrantStatus("解除授权失败：" + errorText(result.data, result.response), true);
+      }
+    } finally {
+      busy = false;
+      setBusyState(false);
+    }
   }
 
   async function runManageAction(action, templateId) {
@@ -131,28 +481,12 @@
     var payload = action === "create" ? {} : { template_id: templateId };
     var labels = { create: "创建流程", copy: "复制流程", task: "创建任务" };
     busy = true;
-    setManageButtonsDisabled(true);
+    setBusyState(true);
     setStatus("正在" + (labels[action] || "执行操作") + "…");
 
-    var response;
-    var data = null;
-    try {
-      response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "X-CSRFToken": csrfToken(),
-        },
-        body: JSON.stringify(payload),
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      data = await response.json();
-    } catch (err) {
-      data = null;
-    }
-
+    var result = await postJson(url, payload);
+    var response = result.response;
+    var data = result.data;
     try {
       if (response && response.status === 200 && data && data.ok === true) {
         renderActionResult(data.created, action);
@@ -160,17 +494,27 @@
           setStatus("任务创建成功，任务编号 " + data.created.resource_id + "。");
         } else {
           await loadTemplates();
-          setStatus((labels[action] || "操作") + "成功，资源编号 " + data.created.resource_id + "。");
+          setStatus((labels[action] || "操作") + "成功，资源编号 " + data.created.resource_id + "，正在进入编辑页面。");
+          openTemplate(data.created.resource_id, "edit");
         }
       } else {
-        var category = data && data.category ? data.category : (response ? response.status : "network_error");
-        var trace = data && data.trace_id ? " · 追踪号 " + data.trace_id : "";
-        setStatus((labels[action] || "操作") + "失败：" + category + trace, true);
+        setStatus((labels[action] || "操作") + "失败：" + errorText(data, response), true);
       }
     } finally {
       busy = false;
-      setManageButtonsDisabled(false);
+      setBusyState(false);
     }
+  }
+
+  function makeActionButton(text, className, handler) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = text;
+    if (handler) {
+      button.addEventListener("click", handler);
+    }
+    return button;
   }
 
   function renderTemplates(items) {
@@ -193,35 +537,44 @@
       row.appendChild(cell(item.name));
       row.appendChild(cell(item.tenant + (item.shared ? "（共享）" : "")));
       row.appendChild(cell(item.version || "草稿/无正式版本"));
-      row.appendChild(cell(item.is_enabled ? "已启用" : "已停用"));
+
+      var statusText = item.is_enabled ? "已启用" : "已停用";
+      if (item.grant_permission) {
+        statusText += " · 已授权" + (item.grant_permission === "edit" ? "编辑" : "查看");
+      }
+      row.appendChild(cell(statusText));
 
       var actionCell = document.createElement("td");
       var actions = document.createElement("div");
       actions.className = "table-actions";
 
-      var openButton = document.createElement("button");
-      openButton.type = "button";
-      openButton.className = "btn btn-primary";
-      openButton.textContent = "申请 Token 并加载画布";
-      openButton.addEventListener("click", function () {
-        openTemplate(item.id);
-      });
-      actions.appendChild(openButton);
+      actions.appendChild(
+        makeActionButton("查看画布", "btn btn-primary", function () {
+          openTemplate(item.id, "view");
+        })
+      );
+
+      if (item.can_edit) {
+        actions.appendChild(
+          makeActionButton("编辑流程", "btn template-manage-btn", function () {
+            openTemplate(item.id, "edit");
+          })
+        );
+        actions.appendChild(
+          makeActionButton("重命名", "btn template-manage-btn", function () {
+            openRenamePanel(item);
+          })
+        );
+      }
 
       if (canManage) {
-        var copyButton = document.createElement("button");
-        copyButton.type = "button";
-        copyButton.className = "btn template-manage-btn";
-        copyButton.textContent = "复制流程";
-        copyButton.addEventListener("click", function () {
-          runManageAction("copy", item.id);
-        });
-        actions.appendChild(copyButton);
+        actions.appendChild(
+          makeActionButton("复制流程", "btn template-manage-btn", function () {
+            runManageAction("copy", item.id);
+          })
+        );
 
-        var taskButton = document.createElement("button");
-        taskButton.type = "button";
-        taskButton.className = "btn template-manage-btn";
-        taskButton.textContent = "创建任务";
+        var taskButton = makeActionButton("创建任务", "btn template-manage-btn", null);
         if (!item.version) {
           taskButton.disabled = true;
           taskButton.dataset.noVersion = "true";
@@ -232,6 +585,23 @@
           });
         }
         actions.appendChild(taskButton);
+      }
+
+      if (item.can_authorize) {
+        var grantText = "授权" + (item.grant_count ? "（" + item.grant_count + "）" : "");
+        actions.appendChild(
+          makeActionButton(grantText, "btn template-manage-btn", function () {
+            openGrantPanel(item);
+          })
+        );
+      }
+
+      if (item.can_delete) {
+        actions.appendChild(
+          makeActionButton("删除流程", "btn btn-danger template-manage-btn", function () {
+            deleteTemplate(item);
+          })
+        );
       }
 
       actionCell.appendChild(actions);
@@ -245,28 +615,16 @@
     if (body) {
       body.replaceChildren();
     }
-    var response;
-    try {
-      response = await fetch(cfg.listUrl, {
-        method: "GET",
-        headers: { "Accept": "application/json" },
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-    } catch (err) {
-      setStatus("流程列表加载失败：network_error", true);
-      return;
-    }
-    var data = null;
-    try {
-      data = await response.json();
-    } catch (err) {
-      data = null;
-    }
-    if (response.status !== 200 || !data || data.ok !== true) {
-      var category = data && data.category ? data.category : response.status;
-      var trace = data && data.trace_id ? " · 追踪号 " + data.trace_id : "";
-      setStatus("流程列表加载失败：" + category + trace, true);
+    var result = await requestJson(cfg.listUrl, {
+      method: "GET",
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    var response = result.response;
+    var data = result.data;
+    if (!response || response.status !== 200 || !data || data.ok !== true) {
+      setStatus("流程列表加载失败：" + errorText(data, response), true);
       return;
     }
     canManage = data.can_manage === true;
@@ -286,7 +644,7 @@
         return;
       }
       pendingOpen = false;
-      setStatus("已提交并导航，请在 iframe 中核对模板版本与内容；如果显示错误页请返回重试。");
+      setStatus("已提交并导航，请在 iframe 中核对流程内容；如果显示错误页请返回重试。");
     });
   }
 
@@ -298,6 +656,26 @@
     createButton.addEventListener("click", function () {
       runManageAction("create");
     });
+  }
+  if (renameSave) {
+    renameSave.addEventListener("click", submitRename);
+  }
+  if (renameCancel) {
+    renameCancel.addEventListener("click", closeRenamePanel);
+  }
+  if (renameInput) {
+    renameInput.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitRename();
+      }
+    });
+  }
+  if (grantAdd) {
+    grantAdd.addEventListener("click", addGrant);
+  }
+  if (grantClose) {
+    grantClose.addEventListener("click", closeGrantPanel);
   }
 
   loadTemplates();

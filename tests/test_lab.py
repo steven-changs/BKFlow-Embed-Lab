@@ -1674,3 +1674,340 @@ class TemplateListNavigationAndCsrfTests(LabTestMixin, TestCase):
             HTTP_ORIGIN="http://testserver",
         )
         self.assertEqual(resp.status_code, 303)
+
+
+class TemplateCrudAndGrantTests(LabTestMixin, TestCase):
+    """流程列表增删改查、编辑跳转与同租户用户授权。"""
+
+    def post_json(self, client: Client, path: str, payload: dict | None = None):
+        return client.post(
+            path,
+            payload if payload is not None else {},
+            content_type="application/json",
+        )
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_editor_updates_and_deletes_own_template_and_list_reflects_it(self) -> None:
+        """编辑角色可重命名并删除本租户流程，共享流程只读拒绝。"""
+        client = self.login(Client(), "canway_editor")
+        resp = self.post_json(client, "/api/template-list/update/", {"template_id": "911", "name": "新名称"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["updated"]["name"], "新名称")
+        self.assertIn("update_template", [call["method"] for call in self.gateway().calls])
+
+        listing = client.get("/api/template-list/").json()["templates"]
+        self.assertEqual(next(item for item in listing if item["id"] == "911")["name"], "新名称")
+
+        shared_update = self.post_json(client, "/api/template-list/update/", {"template_id": "901", "name": "x"})
+        self.assertEqual(shared_update.status_code, 403)
+        self.assertEqual(shared_update.json()["category"], "template_not_writable")
+        shared_delete = self.post_json(client, "/api/template-list/delete/", {"template_id": "901"})
+        self.assertEqual(shared_delete.status_code, 403)
+        self.assertEqual(shared_delete.json()["category"], "template_not_writable")
+
+        deleted = self.post_json(client, "/api/template-list/delete/", {"template_id": "911"})
+        self.assertEqual(deleted.status_code, 200)
+        self.assertTrue(deleted.json()["ok"])
+        remaining_ids = [item["id"] for item in client.get("/api/template-list/").json()["templates"]]
+        self.assertNotIn("911", remaining_ids)
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_create_and_copy_are_visible_in_list_and_editable(self) -> None:
+        """创建与复制结果写入模拟列表，并可通过编辑接口申请 EDIT 票据。"""
+        client = self.login(Client(), "canway_editor")
+        created = self.post_json(client, "/api/template-list/create/").json()["created"]
+        self.assertEqual(created["resource_id"], "912")
+        copied = self.post_json(client, "/api/template-list/copy/", {"template_id": "911"}).json()["created"]
+        self.assertEqual(copied["resource_id"], "913")
+        ids = [item["id"] for item in client.get("/api/template-list/").json()["templates"]]
+        self.assertIn("912", ids)
+        self.assertIn("913", ids)
+
+        edit = client.post("/api/template-list/edit/", {"template_id": "912"})
+        self.assertEqual(edit.status_code, 303)
+        location = urlparse(edit["Location"])
+        self.assertEqual(location.path, "/mock/template/view/912/")
+        calls = self.gateway().calls
+        self.assertEqual(calls[-1]["method"], "apply_token")
+        self.assertEqual(calls[-1]["permission_type"], "EDIT")
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_update_and_delete_validate_parameters(self) -> None:
+        """改名与删除接口拒绝空名称、超长名称、非法编号与附加字段。"""
+        client = self.login(Client(), "canway_editor")
+        cases = [
+            ("/api/template-list/update/", {"template_id": "911", "name": ""}, "template_name_invalid"),
+            ("/api/template-list/update/", {"template_id": "911", "name": "x" * 129}, "template_name_invalid"),
+            (
+                "/api/template-list/update/",
+                {"template_id": "911", "name": "ok", "tenant": "zhongjin"},
+                "unexpected_parameter",
+            ),
+            ("/api/template-list/update/", {"template_id": "abc", "name": "ok"}, "template_id_invalid"),
+            ("/api/template-list/delete/", {"template_id": "911", "url": "https://evil.example.com/"}, "unexpected_parameter"),
+            ("/api/template-list/delete/", {"template_id": "0"}, "template_id_invalid"),
+        ]
+        for path, payload, category in cases:
+            resp = self.post_json(client, path, payload)
+            self.assertEqual(resp.status_code, 400, msg=path)
+            self.assertEqual(resp.json()["category"], category, msg=path)
+        self.assertEqual(self.gateway().calls, [])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_crud_disabled_when_feature_off(self) -> None:
+        """关闭流程操作开关时编辑、改名、删除和授权接口均拒绝且不调用网关。"""
+        client = self.login(Client(), "canway_editor")
+        with override_settings(LAB_ENABLE_PROVISION=False):
+            for path, payload in (
+                ("/api/template-list/edit/", {"template_id": "911"}),
+                ("/api/template-list/update/", {"template_id": "911", "name": "x"}),
+                ("/api/template-list/delete/", {"template_id": "911"}),
+                ("/api/template-list/grant/", {"template_id": "911", "username": "canway_alice", "permission": "edit"}),
+            ):
+                resp = self.post_json(client, path, payload)
+                self.assertEqual(resp.status_code, 403, msg=path)
+                self.assertEqual(resp.json()["category"], "provision_disabled", msg=path)
+            users_resp = client.get("/api/template-list/users/")
+            self.assertEqual(users_resp.status_code, 403)
+            self.assertEqual(users_resp.json()["category"], "provision_disabled")
+            self.assertEqual(self.gateway().calls, [])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_viewer_cannot_edit_or_manage_without_grant(self) -> None:
+        """只读用户无授权时不能进入编辑页、改名或执行管理操作。"""
+        client = self.login(Client(), "canway_alice")
+        edit = client.post("/api/template-list/edit/", {"template_id": "911"})
+        self.assertEqual(edit.status_code, 403)
+        self.assertIn("template_edit_not_allowed", edit.content.decode("utf-8"))
+        update = self.post_json(client, "/api/template-list/update/", {"template_id": "911", "name": "x"})
+        self.assertEqual(update.status_code, 403)
+        self.assertEqual(update.json()["category"], "template_edit_not_allowed")
+        delete = self.post_json(client, "/api/template-list/delete/", {"template_id": "911"})
+        self.assertEqual(delete.status_code, 403)
+        self.assertEqual(delete.json()["category"], "provision_not_allowed")
+        self.assertEqual([call["method"] for call in self.gateway().calls], ["template_list", "template_list"])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_shared_template_edit_is_rejected(self) -> None:
+        """共享流程只读，不能申请 EDIT 票据。"""
+        client = self.login(Client(), "canway_editor")
+        resp = client.post("/api/template-list/edit/", {"template_id": "901"})
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn("template_not_writable", resp.content.decode("utf-8"))
+        self.assertNotIn("apply_token", [call["method"] for call in self.gateway().calls])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_same_tenant_users_and_grant_lifecycle(self) -> None:
+        """授权入口只列出同租户其他用户；授权后只读用户可编辑，解除后恢复拒绝。"""
+        editor = self.login(Client(), "canway_editor")
+        users_resp = editor.get("/api/template-list/users/")
+        self.assertEqual(users_resp.status_code, 200)
+        usernames = [item["username"] for item in users_resp.json()["users"]]
+        self.assertIn("canway_alice", usernames)
+        self.assertNotIn("canway_editor", usernames)
+        self.assertNotIn("zhongjin_alice", usernames)
+
+        grant = self.post_json(
+            editor,
+            "/api/template-list/grant/",
+            {"template_id": "911", "username": "canway_alice", "permission": "edit"},
+        )
+        self.assertEqual(grant.status_code, 200)
+        self.assertEqual(
+            grant.json()["grants"],
+            [{"username": "canway_alice", "permission": "edit"}],
+        )
+        grants_resp = editor.get("/api/template-list/grants/?template_id=911")
+        self.assertEqual(grants_resp.json()["grants"], grant.json()["grants"])
+
+        viewer = self.login(Client(), "canway_alice")
+        listing = viewer.get("/api/template-list/").json()["templates"]
+        target = next(item for item in listing if item["id"] == "911")
+        self.assertEqual(target["grant_permission"], "edit")
+        self.assertTrue(target["can_edit"])
+        self.assertFalse(target["can_delete"])
+        self.assertFalse(target["can_authorize"])
+
+        edit = viewer.post("/api/template-list/edit/", {"template_id": "911"})
+        self.assertEqual(edit.status_code, 303)
+        self.assertEqual([call["permission_type"] for call in self.gateway().calls if call["method"] == "apply_token"], ["EDIT"])
+        rename = self.post_json(viewer, "/api/template-list/update/", {"template_id": "911", "name": "被授权改名"})
+        self.assertEqual(rename.status_code, 200)
+        denied_delete = self.post_json(viewer, "/api/template-list/delete/", {"template_id": "911"})
+        self.assertEqual(denied_delete.status_code, 403)
+
+        revoke = self.post_json(
+            editor,
+            "/api/template-list/revoke/",
+            {"template_id": "911", "username": "canway_alice"},
+        )
+        self.assertEqual(revoke.status_code, 200)
+        self.assertTrue(revoke.json()["revoked"])
+        self.assertEqual(revoke.json()["grants"], [])
+        denied_edit = viewer.post("/api/template-list/edit/", {"template_id": "911"})
+        self.assertEqual(denied_edit.status_code, 403)
+        self.assertIn("template_edit_not_allowed", denied_edit.content.decode("utf-8"))
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_grant_rejects_invalid_target_and_shared_template(self) -> None:
+        """授权拒绝跨租户用户、自己、非法权限与共享流程。"""
+        client = self.login(Client(), "canway_editor")
+        cases = [
+            ({"template_id": "911", "username": "zhongjin_alice", "permission": "view"}, "template_grant_user_invalid"),
+            ({"template_id": "911", "username": "canway_editor", "permission": "view"}, "template_grant_self"),
+            ({"template_id": "911", "username": "canway_alice", "permission": "delete"}, "template_grant_permission_invalid"),
+            ({"template_id": "911", "username": "canway_alice", "permission": "view", "tenant": "x"}, "unexpected_parameter"),
+        ]
+        for payload, category in cases:
+            resp = self.post_json(client, "/api/template-list/grant/", payload)
+            self.assertEqual(resp.status_code, 400, msg=category)
+            self.assertEqual(resp.json()["category"], category)
+        shared = self.post_json(
+            client,
+            "/api/template-list/grant/",
+            {"template_id": "901", "username": "canway_alice", "permission": "edit"},
+        )
+        self.assertEqual(shared.status_code, 403)
+        self.assertEqual(shared.json()["category"], "template_not_writable")
+        self.assertEqual([call["method"] for call in self.gateway().calls], ["template_list"])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_delete_template_cleans_local_grants(self) -> None:
+        """删除流程后同步清理本应用保存的授权记录。"""
+        from lab.models import TemplateGrant
+
+        client = self.login(Client(), "canway_editor")
+        self.assertEqual(
+            self.post_json(
+                client,
+                "/api/template-list/grant/",
+                {"template_id": "911", "username": "canway_alice", "permission": "edit"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(TemplateGrant.objects.filter(template_id="911").count(), 1)
+        deleted = self.post_json(client, "/api/template-list/delete/", {"template_id": "911"})
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(TemplateGrant.objects.filter(template_id="911").count(), 0)
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_list_capabilities_for_manager_and_viewer(self) -> None:
+        """列表接口返回逐流程可编辑/可删除/可授权与授权人数。"""
+        editor = self.login(Client(), "canway_editor")
+        editor_items = {item["id"]: item for item in editor.get("/api/template-list/").json()["templates"]}
+        self.assertTrue(editor_items["911"]["can_edit"])
+        self.assertTrue(editor_items["911"]["can_delete"])
+        self.assertTrue(editor_items["911"]["can_authorize"])
+        self.assertFalse(editor_items["901"]["writable"])
+        self.assertFalse(editor_items["901"]["can_edit"])
+
+        viewer = self.login(Client(), "canway_alice")
+        viewer_items = {item["id"]: item for item in viewer.get("/api/template-list/").json()["templates"]}
+        self.assertFalse(viewer_items["911"]["can_edit"])
+        self.assertFalse(viewer_items["911"]["can_delete"])
+        self.assertFalse(viewer_items["911"]["can_authorize"])
+
+
+class TemplateCrudGatewayAdapterTests(LabTestMixin, TestCase):
+    """真实网关改名/删除请求路径、请求体与失败分类。"""
+
+    def _gateway(self):
+        from lab.gateway import RealGateway
+
+        return RealGateway(
+            app_code="bkflow-embed-lab",
+            app_secret="dummy-secret",
+            base_url="https://bkapi.example.com/api/bkflow-eng-svc/prod/",
+            timeout=5,
+        )
+
+    def test_update_template_request_shape_and_response_validation(self) -> None:
+        """改名调用 update_template 固定路径，只提交名称并校验返回编号。"""
+        from unittest.mock import MagicMock
+
+        gw = self._gateway()
+        fake_session = MagicMock()
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "result": True,
+                "code": 0,
+                "data": {"id": 911, "space_id": 14, "name": "新名称", "tenant_id": "canway"},
+            },
+        )
+        gw._session = fake_session
+        updated = gw.update_template(
+            space_id="14",
+            template_id="911",
+            name="新名称",
+            tenant_id="canway",
+            user_token="user-bk-token",
+        )
+        self.assertEqual(updated.resource_id, "911")
+        self.assertEqual(updated.name, "新名称")
+        args, kwargs = fake_session.request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(
+            args[1],
+            "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/14/update_template/911/",
+        )
+        self.assertEqual(kwargs["json"], {"name": "新名称"})
+        self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "canway")
+
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {"result": True, "code": 0, "data": {"id": 912, "space_id": 14, "name": "新名称"}},
+        )
+        with self.assertRaises(GatewayError) as ctx:
+            gw.update_template(
+                space_id="14",
+                template_id="911",
+                name="新名称",
+                tenant_id="canway",
+                user_token="user-bk-token",
+            )
+        self.assertEqual(ctx.exception.category, "gateway_resource_mismatch")
+
+    def test_delete_template_request_shape_and_referenced_error(self) -> None:
+        """删除调用 delete_template 固定路径；被引用业务失败映射为冲突分类。"""
+        from unittest.mock import MagicMock
+
+        gw = self._gateway()
+        fake_session = MagicMock()
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {"result": True, "code": 0, "data": {}},
+        )
+        gw._session = fake_session
+        gw.delete_template(
+            space_id="14",
+            template_id="911",
+            tenant_id="canway",
+            user_token="user-bk-token",
+        )
+        args, kwargs = fake_session.request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(
+            args[1],
+            "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/14/delete_template/911/",
+        )
+        self.assertEqual(kwargs["json"], {})
+
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "result": False,
+                "code": 400,
+                "data": {"parent_templates": [1]},
+                "message": "模板被引用，无法删除",
+            },
+        )
+        with self.assertRaises(GatewayError) as ctx:
+            gw.delete_template(
+                space_id="14",
+                template_id="911",
+                tenant_id="canway",
+                user_token="user-bk-token",
+            )
+        self.assertEqual(ctx.exception.category, "template_delete_referenced")
+        self.assertEqual(ctx.exception.status, 409)

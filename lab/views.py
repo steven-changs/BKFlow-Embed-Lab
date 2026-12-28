@@ -18,7 +18,7 @@ from django.http import (
 from django.shortcuts import redirect, render
 from django.urls import reverse
 
-from lab import policy
+from lab import grants, policy
 from lab.diagnostics import (
     append_report,
     get_report,
@@ -33,6 +33,8 @@ from lab.identity import (
     Identity,
     IdentityError,
     get_user_credential,
+    is_tenant_user,
+    list_tenant_users,
     resolve_identity,
 )
 from lab.mock_data import (
@@ -93,6 +95,13 @@ DEFAULT_MESSAGES = {
     "template_list_disabled": "流程列表页面尚未开启",
     "template_id_invalid": "流程编号无效",
     "template_not_visible": "该流程不在当前租户可见范围内",
+    "template_not_writable": "共享流程只读，不能执行该操作",
+    "template_edit_not_allowed": "当前身份无权编辑该流程",
+    "template_name_invalid": "流程名称无效（1-128 个字符）",
+    "template_delete_referenced": "流程已被引用，无法删除",
+    "template_grant_user_invalid": "目标用户不是当前租户的有效用户",
+    "template_grant_self": "不能给当前用户自己授权",
+    "template_grant_permission_invalid": "授权权限无效",
     "method_not_allowed": "请求方法不被允许",
 }
 
@@ -190,9 +199,8 @@ def _parse_empty_json_body(request: HttpRequest) -> None:
         raise RequestError("unexpected_parameter")
 
 
-def _provision_allowed(identity: Identity) -> bool:
-    if not getattr(settings, "LAB_ENABLE_PROVISION", False):
-        return False
+def _provision_role_allowed(identity: Identity) -> bool:
+    """判断身份是否满足流程操作的租户与角色白名单（不含功能开关）。"""
     if identity.is_mock and not settings.LAB_MOCK_ALLOWED:
         return False
     tenants = getattr(settings, "LAB_PROVISION_TENANTS", [])
@@ -200,6 +208,12 @@ def _provision_allowed(identity: Identity) -> bool:
     if not isinstance(tenants, list) or identity.tenant_id not in tenants:
         return False
     return bool(set(identity.roles) & roles)
+
+
+def _provision_allowed(identity: Identity) -> bool:
+    if not getattr(settings, "LAB_ENABLE_PROVISION", False):
+        return False
+    return _provision_role_allowed(identity)
 
 
 def _provision_name(prefix: str, tenant_id: str) -> str:
@@ -511,12 +525,31 @@ def api_template_list(request: HttpRequest) -> HttpResponse:
         logger.warning("template_list_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
         return _json(_error_payload(exc.category, trace_id), exc.status)
     logger.info("template_list_ok tenant=%s count=%s trace=%s", identity.tenant_id, len(templates), trace_id)
+    can_manage = _provision_allowed(identity)
+    user_grants = grants.user_grant_map(config.space_id, identity.tenant_id, identity.username)
+    counts = (
+        grants.grant_counts(config.space_id, identity.tenant_id, [item.get("id", "") for item in templates])
+        if can_manage
+        else {}
+    )
+    feature_enabled = bool(settings.LAB_ENABLE_PROVISION)
+    for item in templates:
+        template_id = item.get("id", "")
+        writable = bool(item.get("tenant") and item.get("tenant") == identity.tenant_id)
+        grant_permission = user_grants.get(template_id, "")
+        item["writable"] = writable
+        item["grant_permission"] = grant_permission
+        item["can_edit"] = bool(feature_enabled and writable and (can_manage or grant_permission == "edit"))
+        item["can_delete"] = bool(can_manage and writable)
+        item["can_authorize"] = bool(can_manage and writable)
+        if can_manage:
+            item["grant_count"] = counts.get(template_id, 0)
     return _json(
         {
             "ok": True,
             "trace_id": trace_id,
             "space_id": config.space_id,
-            "can_manage": _provision_allowed(identity),
+            "can_manage": can_manage,
             "templates": templates,
         }
     )
@@ -608,6 +641,474 @@ def api_template_list_open(request: HttpRequest) -> HttpResponse:
     response["Cache-Control"] = "no-store"
     response["Referrer-Policy"] = "no-referrer"
     return response
+
+
+def _parse_json_fields(request: HttpRequest, *, required: set[str]) -> dict:
+    """解析 JSON 或表单请求体，拒绝缺少字段或任意附加字段。"""
+    content_type = (request.content_type or "").lower()
+    if "application/json" in content_type:
+        try:
+            data = json.loads(request.body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise RequestError("body_invalid") from exc
+    else:
+        data = request.POST.dict()
+    if not isinstance(data, dict):
+        raise RequestError("body_invalid")
+    keys = set(data) - {"csrfmiddlewaretoken"}
+    if keys != required:
+        raise RequestError("unexpected_parameter")
+    return data
+
+
+def _validate_template_id(template_id: Any) -> str:
+    if not isinstance(template_id, str) or not template_id.isdigit() or template_id.startswith("0"):
+        raise RequestError("template_id_invalid")
+    if len(template_id) > 16:
+        raise RequestError("template_id_invalid")
+    return template_id
+
+
+def _find_visible_template(
+    *,
+    gateway: Any,
+    config: Any,
+    identity: Identity,
+    credential: str,
+    template_id: str,
+) -> tuple[list[dict], dict | None]:
+    templates = gateway.list_templates(
+        space_id=config.space_id,
+        tenant_id=identity.tenant_id,
+        user_token=credential,
+    )
+    target = next((item for item in templates if item.get("id") == template_id), None)
+    return templates, target
+
+
+def _is_template_writable(identity: Identity, target: dict) -> bool:
+    return bool(target.get("tenant") and target.get("tenant") == identity.tenant_id)
+
+
+def _require_manage_role(identity: Identity, trace_id: str) -> HttpResponse | None:
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    if not _provision_role_allowed(identity):
+        return _json(_error_payload("provision_not_allowed", trace_id), 403)
+    return None
+
+
+def api_template_list_edit(request: HttpRequest) -> HttpResponse:
+    """申请 EDIT 票据并 303 加载流程编辑画布；共享流程或无权用户拒绝。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _error_response(request, category="template_list_disabled", status=403, trace_id=trace_id)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    if not settings.LAB_ENABLE_PROVISION:
+        return _error_response(request, category="provision_disabled", status=403, trace_id=trace_id)
+    try:
+        template_id = _validate_template_id(_parse_template_open_body(request))
+    except RequestError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        _, target = _find_visible_template(
+            gateway=gateway,
+            config=config,
+            identity=identity,
+            credential=credential,
+            template_id=template_id,
+        )
+        if target is None:
+            return _error_response(request, category="template_not_visible", status=403, trace_id=trace_id)
+        if not _is_template_writable(identity, target):
+            return _error_response(request, category="template_not_writable", status=403, trace_id=trace_id)
+        user_permission = grants.user_grant_map(config.space_id, identity.tenant_id, identity.username).get(template_id, "")
+        if not (_provision_role_allowed(identity) or user_permission == "edit"):
+            return _error_response(request, category="template_edit_not_allowed", status=403, trace_id=trace_id)
+        grant = gateway.apply_token_for_resource(
+            space_id=config.space_id,
+            resource_type="TEMPLATE",
+            resource_id=template_id,
+            permission_type="EDIT",
+            tenant_id=identity.tenant_id,
+            username=identity.username,
+            user_token=credential,
+        )
+        resolved = policy.ResolvedScenario(
+            key=f"template_edit_{template_id}",
+            label="流程编辑画布",
+            kind="template_edit",
+            resource_type="TEMPLATE",
+            permission_type="EDIT",
+            resource_id=template_id,
+            space_id=config.space_id,
+            sdk_enabled=False,
+            path_template=policy.ALLOWED_KINDS["template_edit"]["path"],
+        )
+        embed_url = build_embed_url(request, resolved, grant.token)
+    except policy.PolicyError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except IdentityError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except GatewayError as exc:
+        logger.warning("template_edit_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except EmbedError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    logger.info("template_edit_ok template_id=%s tenant=%s trace=%s", template_id, identity.tenant_id, trace_id)
+    response = HttpResponseRedirect(embed_url)
+    response.status_code = 303
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def api_template_list_update(request: HttpRequest) -> HttpResponse:
+    """修改当前租户可写流程的名称。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    try:
+        data = _parse_json_fields(request, required={"template_id", "name"})
+        template_id = _validate_template_id(data.get("template_id"))
+        raw_name = data.get("name")
+        if not isinstance(raw_name, str):
+            raise RequestError("template_name_invalid")
+        name = raw_name.strip()
+        if not 1 <= len(name) <= 128 or any(ord(ch) < 32 for ch in name):
+            raise RequestError("template_name_invalid")
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        _, target = _find_visible_template(
+            gateway=gateway,
+            config=config,
+            identity=identity,
+            credential=credential,
+            template_id=template_id,
+        )
+        if target is None:
+            return _json(_error_payload("template_not_visible", trace_id), 403)
+        if not _is_template_writable(identity, target):
+            return _json(_error_payload("template_not_writable", trace_id), 403)
+        user_permission = grants.user_grant_map(config.space_id, identity.tenant_id, identity.username).get(template_id, "")
+        if not (_provision_role_allowed(identity) or user_permission == "edit"):
+            return _json(_error_payload("template_edit_not_allowed", trace_id), 403)
+        updated = gateway.update_template(
+            space_id=config.space_id,
+            template_id=template_id,
+            name=name,
+            tenant_id=identity.tenant_id,
+            user_token=credential,
+        )
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        logger.warning("template_update_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    logger.info("template_update_ok template_id=%s tenant=%s trace=%s", template_id, identity.tenant_id, trace_id)
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "updated": {
+                "resource_type": updated.resource_type,
+                "resource_id": updated.resource_id,
+                "space_id": updated.space_id,
+                "name": updated.name or name,
+                "tenant": updated.tenant_id,
+            },
+        }
+    )
+
+
+def api_template_list_delete(request: HttpRequest) -> HttpResponse:
+    """删除当前租户可写流程，并清理本应用内的流程授权。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    role_error = _require_manage_role(identity, trace_id)
+    if role_error:
+        return role_error
+    try:
+        data = _parse_json_fields(request, required={"template_id"})
+        template_id = _validate_template_id(data.get("template_id"))
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        _, target = _find_visible_template(
+            gateway=gateway,
+            config=config,
+            identity=identity,
+            credential=credential,
+            template_id=template_id,
+        )
+        if target is None:
+            return _json(_error_payload("template_not_visible", trace_id), 403)
+        if not _is_template_writable(identity, target):
+            return _json(_error_payload("template_not_writable", trace_id), 403)
+        gateway.delete_template(
+            space_id=config.space_id,
+            template_id=template_id,
+            tenant_id=identity.tenant_id,
+            user_token=credential,
+        )
+        grants.delete_grants_for_template(
+            space_id=config.space_id,
+            tenant_id=identity.tenant_id,
+            template_id=template_id,
+        )
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        logger.warning("template_delete_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    logger.info("template_delete_ok template_id=%s tenant=%s trace=%s", template_id, identity.tenant_id, trace_id)
+    return _json({"ok": True, "trace_id": trace_id, "deleted": {"resource_type": "TEMPLATE", "resource_id": template_id}})
+
+
+def api_template_list_users(request: HttpRequest) -> HttpResponse:
+    """返回当前租户内可用于流程授权的其他有效用户。"""
+    method_error = _require_method(request, ("GET",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    role_error = _require_manage_role(identity, trace_id)
+    if role_error:
+        return role_error
+    return _json({"ok": True, "trace_id": trace_id, "users": list_tenant_users(identity)})
+
+
+def api_template_list_grants(request: HttpRequest) -> HttpResponse:
+    """列出指定流程的本地授权记录。"""
+    method_error = _require_method(request, ("GET",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    role_error = _require_manage_role(identity, trace_id)
+    if role_error:
+        return role_error
+    try:
+        params = request.GET.dict()
+        if set(params) != {"template_id"}:
+            raise RequestError("unexpected_parameter")
+        template_id = _validate_template_id(params.get("template_id"))
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        _, target = _find_visible_template(
+            gateway=gateway,
+            config=config,
+            identity=identity,
+            credential=credential,
+            template_id=template_id,
+        )
+        if target is None:
+            return _json(_error_payload("template_not_visible", trace_id), 403)
+        if not _is_template_writable(identity, target):
+            return _json(_error_payload("template_not_writable", trace_id), 403)
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "grants": grants.list_grants(config.space_id, identity.tenant_id, template_id),
+        }
+    )
+
+
+def api_template_list_grant(request: HttpRequest) -> HttpResponse:
+    """将当前租户的流程授权给同租户其他有效用户。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    role_error = _require_manage_role(identity, trace_id)
+    if role_error:
+        return role_error
+    try:
+        data = _parse_json_fields(request, required={"template_id", "username", "permission"})
+        template_id = _validate_template_id(data.get("template_id"))
+        username = data.get("username")
+        if not isinstance(username, str) or not username.strip() or username != username.strip():
+            raise RequestError("template_grant_user_invalid")
+        if len(username) > 128:
+            raise RequestError("template_grant_user_invalid")
+        permission = data.get("permission")
+        if permission not in grants.VALID_PERMISSIONS:
+            raise RequestError("template_grant_permission_invalid")
+        if username == identity.username:
+            raise RequestError("template_grant_self")
+        if not is_tenant_user(identity, username):
+            raise RequestError("template_grant_user_invalid")
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        _, target = _find_visible_template(
+            gateway=gateway,
+            config=config,
+            identity=identity,
+            credential=credential,
+            template_id=template_id,
+        )
+        if target is None:
+            return _json(_error_payload("template_not_visible", trace_id), 403)
+        if not _is_template_writable(identity, target):
+            return _json(_error_payload("template_not_writable", trace_id), 403)
+        grants.save_grant(
+            space_id=config.space_id,
+            tenant_id=identity.tenant_id,
+            template_id=template_id,
+            username=username,
+            permission=permission,
+            granted_by=identity.username,
+        )
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    logger.info(
+        "template_grant_saved template_id=%s tenant=%s permission=%s trace=%s",
+        template_id,
+        identity.tenant_id,
+        permission,
+        trace_id,
+    )
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "grant": {"username": username, "permission": permission},
+            "grants": grants.list_grants(config.space_id, identity.tenant_id, template_id),
+        }
+    )
+
+
+def api_template_list_revoke(request: HttpRequest) -> HttpResponse:
+    """撤销同租户用户对流程的本地授权。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    role_error = _require_manage_role(identity, trace_id)
+    if role_error:
+        return role_error
+    try:
+        data = _parse_json_fields(request, required={"template_id", "username"})
+        template_id = _validate_template_id(data.get("template_id"))
+        username = data.get("username")
+        if not isinstance(username, str) or not username.strip() or username != username.strip() or len(username) > 128:
+            raise RequestError("template_grant_user_invalid")
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        _, target = _find_visible_template(
+            gateway=gateway,
+            config=config,
+            identity=identity,
+            credential=credential,
+            template_id=template_id,
+        )
+        if target is None:
+            return _json(_error_payload("template_not_visible", trace_id), 403)
+        if not _is_template_writable(identity, target):
+            return _json(_error_payload("template_not_writable", trace_id), 403)
+        revoked = grants.revoke_grant(
+            space_id=config.space_id,
+            tenant_id=identity.tenant_id,
+            template_id=template_id,
+            username=username,
+        ) > 0
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    logger.info("template_grant_revoked template_id=%s tenant=%s revoked=%s trace=%s", template_id, identity.tenant_id, revoked, trace_id)
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "revoked": revoked,
+            "grants": grants.list_grants(config.space_id, identity.tenant_id, template_id),
+        }
+    )
 
 
 def api_embed_ticket(request: HttpRequest) -> HttpResponse:
