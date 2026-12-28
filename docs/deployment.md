@@ -22,6 +22,7 @@ LAB_USERS=<测试名单 JSON，见 test-data-setup.md>
 LAB_ENABLE_EDIT=false
 LAB_ENABLE_TASK=false
 LAB_ENABLE_OPERATE=false
+LAB_ENABLE_TEMPLATE_LIST=true
 LAB_ENABLE_PROVISION=false
 LAB_PROVISION_TENANTS=canway,zhongjin
 LAB_PROVISION_ROLES=editor,space_admin

@@ -255,6 +255,7 @@ LAB_USERS = _load_json_env("LAB_USERS", None)
 LAB_ENABLE_EDIT = os.getenv("LAB_ENABLE_EDIT", "true" if LAB_MODE == "mock" else "false").lower() == "true"
 LAB_ENABLE_TASK = os.getenv("LAB_ENABLE_TASK", "true" if LAB_MODE == "mock" else "false").lower() == "true"
 LAB_ENABLE_OPERATE = os.getenv("LAB_ENABLE_OPERATE", "false").lower() == "true"
+LAB_ENABLE_TEMPLATE_LIST = os.getenv("LAB_ENABLE_TEMPLATE_LIST", "true").lower() == "true"
 # 资源准备：默认关闭；仅允许指定租户的编辑角色通过固定 API 复制公共模板/创建任务。
 LAB_ENABLE_PROVISION = os.getenv("LAB_ENABLE_PROVISION", "false").lower() == "true"
 LAB_PROVISION_TENANTS = [

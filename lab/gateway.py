@@ -185,6 +185,33 @@ def parse_created_resource(
     )
 
 
+def sanitize_template_list(data: Any, *, request_tenant: str) -> list[dict]:
+    """只返回流程列表页面所需的脱敏字段，不返回流程树、配置或原始响应。"""
+    if not isinstance(data, list):
+        raise GatewayError("gateway_malformed", 502, 200)
+    items: list[dict] = []
+    for raw in data:
+        if not isinstance(raw, dict):
+            continue
+        raw_id = raw.get("id")
+        if not isinstance(raw_id, int) or raw_id <= 0:
+            continue
+        name = raw.get("name") if isinstance(raw.get("name"), str) else ""
+        tenant = raw.get("tenant_id") if isinstance(raw.get("tenant_id"), str) else ""
+        version = raw.get("version") if isinstance(raw.get("version"), str) else ""
+        items.append(
+            {
+                "id": str(raw_id),
+                "name": redact_text(name)[:128],
+                "tenant": tenant[:64],
+                "version": version[:64],
+                "is_enabled": bool(raw.get("is_enabled")),
+                "shared": bool(tenant and tenant == "system" and request_tenant != "system"),
+            }
+        )
+    return items[:200]
+
+
 def sanitize_sdk_data(
     *,
     kind: str,
@@ -349,26 +376,62 @@ class RealGateway:
         user_token: str,
     ) -> TokenGrant:
         """以当前用户身份申请固定资源的单项票据。"""
+        return self.apply_token_for_resource(
+            space_id=scenario.space_id,
+            resource_type=scenario.resource_type,
+            resource_id=scenario.resource_id,
+            permission_type=scenario.permission_type,
+            tenant_id=tenant_id,
+            username=username,
+            user_token=user_token,
+        )
+
+    def apply_token_for_resource(
+        self,
+        *,
+        space_id: str,
+        resource_type: str,
+        resource_id: str,
+        permission_type: str,
+        tenant_id: str,
+        username: str,
+        user_token: str,
+    ) -> TokenGrant:
+        """为网关返回的指定资源申请票据；调用方必须先完成资源可见性校验。"""
         body = {
-            "resource_type": scenario.resource_type,
-            "resource_id": scenario.resource_id,
-            "permission_type": scenario.permission_type,
+            "resource_type": resource_type,
+            "resource_id": str(resource_id),
+            "permission_type": permission_type,
         }
         _, payload = self._request(
             "POST",
-            f"space/{scenario.space_id}/apply_token/",
+            f"space/{space_id}/apply_token/",
             tenant_id=tenant_id,
             user_token=user_token,
             body=body,
         )
         return parse_apply_response(
             payload,
-            space_id=scenario.space_id,
+            space_id=str(space_id),
             username=username,
-            resource_type=scenario.resource_type,
-            resource_id=scenario.resource_id,
-            permission_type=scenario.permission_type,
+            resource_type=resource_type,
+            resource_id=str(resource_id),
+            permission_type=permission_type,
         )
+
+    def list_templates(self, *, space_id: str, tenant_id: str, user_token: str) -> list[dict]:
+        """获取当前租户在目标空间中可见的流程列表。"""
+        _, payload = self._request(
+            "GET",
+            f"space/{space_id}/get_template_list/?offset=0&limit=200",
+            tenant_id=tenant_id,
+            user_token=user_token,
+        )
+        if not isinstance(payload, dict) or payload.get("result") is not True:
+            raise GatewayError("gateway_business", 502, 200)
+        if payload.get("code") not in (0, "0"):
+            raise GatewayError("gateway_business", 502, 200)
+        return sanitize_template_list(payload.get("data"), request_tenant=tenant_id)
 
     def sdk_check(
         self,
@@ -516,13 +579,34 @@ class MockGateway:
         username: str,
         user_token: str,
     ) -> TokenGrant:
+        return self.apply_token_for_resource(
+            space_id=str(scenario.space_id),
+            resource_type=scenario.resource_type,
+            resource_id=scenario.resource_id,
+            permission_type=scenario.permission_type,
+            tenant_id=tenant_id,
+            username=username,
+            user_token=user_token,
+        )
+
+    def apply_token_for_resource(
+        self,
+        *,
+        space_id: str,
+        resource_type: str,
+        resource_id: str,
+        permission_type: str,
+        tenant_id: str,
+        username: str,
+        user_token: str,
+    ) -> TokenGrant:
         self.calls.append(
             {
                 "method": "apply_token",
-                "space_id": scenario.space_id,
-                "resource_type": scenario.resource_type,
-                "resource_id": scenario.resource_id,
-                "permission_type": scenario.permission_type,
+                "space_id": str(space_id),
+                "resource_type": resource_type,
+                "resource_id": str(resource_id),
+                "permission_type": permission_type,
                 "tenant_id": tenant_id,
                 "username": username,
             }
@@ -530,17 +614,52 @@ class MockGateway:
         mode = self._active_failure("gateway")
         if mode:
             self._raise_failure(mode, "gateway")
-        raw = f"{tenant_id}|{username}|{scenario.space_id}|{scenario.resource_type}|{scenario.resource_id}|{scenario.permission_type}"
+        raw = f"{tenant_id}|{username}|{space_id}|{resource_type}|{resource_id}|{permission_type}"
         token = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
         return TokenGrant(
             token=token,
             expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-            resource_type=scenario.resource_type,
-            resource_id=scenario.resource_id,
-            permission_type=scenario.permission_type,
-            space_id=scenario.space_id,
+            resource_type=resource_type,
+            resource_id=str(resource_id),
+            permission_type=permission_type,
+            space_id=str(space_id),
             username=username,
         )
+
+    def list_templates(self, *, space_id: str, tenant_id: str, user_token: str) -> list[dict]:
+        self.calls.append(
+            {
+                "method": "template_list",
+                "space_id": str(space_id),
+                "tenant_id": tenant_id,
+            }
+        )
+        mode = self._active_failure("gateway")
+        if mode:
+            self._raise_failure(mode, "gateway")
+        items = [
+            {
+                "id": "901",
+                "name": "公共流程（只读）",
+                "tenant": "system",
+                "version": "1.0.2",
+                "is_enabled": True,
+                "shared": tenant_id != "system",
+            }
+        ]
+        if tenant_id == "system":
+            items.append(
+                {"id": "902", "name": "仅草稿流程（管理员）", "tenant": "system", "version": "", "is_enabled": True, "shared": False}
+            )
+        elif tenant_id == "canway":
+            items.append(
+                {"id": "911", "name": "canway 私有副本", "tenant": "canway", "version": "1.0.0", "is_enabled": True, "shared": False}
+            )
+        elif tenant_id == "zhongjin":
+            items.append(
+                {"id": "921", "name": "zhongjin 私有副本", "tenant": "zhongjin", "version": "1.0.0", "is_enabled": True, "shared": False}
+            )
+        return items
 
     def sdk_check(
         self,

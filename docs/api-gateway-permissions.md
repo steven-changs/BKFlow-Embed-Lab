@@ -28,6 +28,7 @@
 | --- | --- | --- |
 | `create_template` | `POST /space/{space_id}/create_template/` | 以 `source_template_id`（固定为公共模板 S）+ `auto_release=true` 复制本租户私有副本 |
 | `create_task` | `POST /space/{space_id}/create_task/` | 从公共模板 S 创建本租户任务，不启动任务 |
+| `get_template_list` | `GET /space/{space_id}/get_template_list/` | 新增“流程列表”页面：按当前登录租户查询可见流程，再按需申请 VIEW 票据打开固定画布 |
 
 约束：
 

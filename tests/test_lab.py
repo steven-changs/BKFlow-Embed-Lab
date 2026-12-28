@@ -1377,3 +1377,160 @@ class ProvisionGatewayAdapterTests(LabTestMixin, TestCase):
         args, kwargs = fake_session.request.call_args
         self.assertEqual(args[1], "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/14/create_task/")
         self.assertEqual(kwargs["json"], {"template_id": 101, "name": "lab-task-canway-1", "creator": "alice"})
+
+
+class TemplateListTests(LabTestMixin, TestCase):
+    """流程列表页面与按当前租户可见模板申请 VIEW 票据加载画布。"""
+
+    def test_template_list_page_requires_login(self) -> None:
+        """未登录访问流程列表页应跳转模拟登录，列表接口返回未认证。"""
+        resp = self.client.get("/template-list/")
+        self.assertEqual(resp.status_code, 302)
+        api = self.client.get("/api/template-list/")
+        self.assertEqual(api.status_code, 401)
+        self.assertEqual(api.json()["category"], "not_authenticated")
+
+    def test_template_list_page_renders_for_authenticated_user(self) -> None:
+        """已登录用户可打开流程列表页面，页面包含固定接口与表单。"""
+        client = self.login(Client(), "canway_alice")
+        resp = client.get("/template-list/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+        self.assertIn("流程列表", body)
+        self.assertIn("/api/template-list/", body)
+        self.assertIn("csrfmiddlewaretoken", body)
+
+    def test_template_list_filters_by_current_tenant(self) -> None:
+        """列表接口使用当前登录租户，只返回 mock 网关允许的该租户可见模板。"""
+        client = self.login(Client(), "canway_alice")
+        resp = client.get("/api/template-list/")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["space_id"], "900")
+        ids = [item["id"] for item in data["templates"]]
+        self.assertEqual(ids, ["901", "911"])
+        self.assertTrue(data["templates"][0]["shared"])
+        self.assertEqual(data["templates"][1]["tenant"], "canway")
+        calls = self.gateway().calls
+        self.assertEqual(calls[0]["method"], "template_list")
+        self.assertEqual(calls[0]["tenant_id"], "canway")
+        dumped = resp.content.decode("utf-8")
+        self.assertNotIn("bk_token", dumped)
+        self.assertNotIn("pipeline_tree", dumped)
+
+    def test_template_list_open_visible_template_applies_view_and_redirects(self) -> None:
+        """打开当前租户可见模板时申请 VIEW 票据并 303 到固定视图路由。"""
+        client = self.login(Client(), "canway_alice")
+        resp = client.post("/api/template-list/open/", {"template_id": "911"})
+        self.assertEqual(resp.status_code, 303)
+        location = urlparse(resp["Location"])
+        self.assertEqual(location.path, "/mock/template/view/911/")
+        query = parse_qs(location.query)
+        self.assertEqual(query["space_id"], ["900"])
+        self.assertTrue(query["token"])
+        calls = self.gateway().calls
+        self.assertEqual([call["method"] for call in calls], ["template_list", "apply_token"])
+        self.assertEqual(calls[1]["resource_type"], "TEMPLATE")
+        self.assertEqual(calls[1]["resource_id"], "911")
+        self.assertEqual(calls[1]["permission_type"], "VIEW")
+        self.assertEqual(calls[1]["tenant_id"], "canway")
+        self.assertEqual(resp["Referrer-Policy"], "no-referrer")
+
+    def test_template_list_open_rejects_template_outside_tenant_visibility(self) -> None:
+        """前端传入当前租户列表外的模板 ID 时拒绝，不调用网关申请票据。"""
+        client = self.login(Client(), "canway_alice")
+        resp = client.post("/api/template-list/open/", {"template_id": "921"})
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn("template_not_visible", resp.content.decode("utf-8"))
+        self.assertEqual([call["method"] for call in self.gateway().calls], ["template_list"])
+
+    def test_template_list_open_rejects_untrusted_parameters(self) -> None:
+        """打开接口只接受 template_id，拒绝附加租户、URL 等字段。"""
+        client = self.login(Client(), "canway_alice")
+        resp = client.post(
+            "/api/template-list/open/",
+            {"template_id": "911", "tenant": "zhongjin", "url": "https://evil.example.com/"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("unexpected_parameter", resp.content.decode("utf-8"))
+        self.assertEqual(self.gateway().calls, [])
+        invalid = client.post("/api/template-list/open/", {"template_id": "abc"})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("template_id_invalid", invalid.content.decode("utf-8"))
+        self.assertEqual(self.gateway().calls, [])
+
+    @override_settings(LAB_ENABLE_TEMPLATE_LIST=False)
+    def test_template_list_feature_can_be_disabled(self) -> None:
+        """关闭流程列表开关时页面与接口均拒绝且不调用网关。"""
+        client = self.login(Client(), "canway_alice")
+        page = client.get("/template-list/")
+        self.assertEqual(page.status_code, 403)
+        api = client.get("/api/template-list/")
+        self.assertEqual(api.status_code, 403)
+        self.assertEqual(api.json()["category"], "template_list_disabled")
+        self.assertEqual(self.gateway().calls, [])
+
+    def test_template_list_gateway_failure_is_sanitized(self) -> None:
+        """列表接口网关失败只返回脱敏分类，不泄露凭据或原始错误。"""
+        client = self.login(Client(), "canway_alice")
+        self.gateway().set_failure("result_false", "gateway")
+        resp = client.get("/api/template-list/")
+        self.assertEqual(resp.status_code, 502)
+        data = resp.json()
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["category"], "gateway_business")
+        self.assertNotIn("canway_alice", resp.content.decode("utf-8"))
+
+    def test_real_gateway_list_templates_request_and_sanitization(self) -> None:
+        """真实网关列表调用应访问固定路径并只保留页面必要字段。"""
+        from lab.gateway import RealGateway
+        from unittest.mock import MagicMock
+
+        gw = RealGateway(
+            app_code="bkflow-embed-lab",
+            app_secret="dummy-secret",
+            base_url="https://bkapi.example.com/api/bkflow-eng-svc/prod/",
+            timeout=5,
+        )
+        fake_session = MagicMock()
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "result": True,
+                "code": 0,
+                "data": [
+                    {
+                        "id": 3,
+                        "name": "公共模板S",
+                        "tenant_id": "system",
+                        "version": "1.0.0",
+                        "is_enabled": True,
+                        "pipeline_tree": {"secret": "should-not-return"},
+                        "notify_config": {"webhook": "hidden"},
+                    }
+                ],
+            },
+        )
+        gw._session = fake_session
+        items = gw.list_templates(space_id="4", tenant_id="canway", user_token="user-bk-token")
+        self.assertEqual(
+            items,
+            [
+                {
+                    "id": "3",
+                    "name": "公共模板S",
+                    "tenant": "system",
+                    "version": "1.0.0",
+                    "is_enabled": True,
+                    "shared": True,
+                }
+            ],
+        )
+        args, kwargs = fake_session.request.call_args
+        self.assertEqual(args[0], "GET")
+        self.assertEqual(
+            args[1],
+            "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/4/get_template_list/?offset=0&limit=200",
+        )
+        self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "canway")

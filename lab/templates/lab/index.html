@@ -30,6 +30,7 @@
       <span class="chip" id="tenant-chip">租户：{{ identity_tenant }}</span>
       <span class="chip" id="user-chip">用户：{{ identity_name }}</span>
       <span class="chip chip-warn" id="mock-chip" {% if not is_mock %}hidden{% endif %}>本地模拟模式</span>
+      <a class="link" href="{% url 'lab_template_list_page' %}">流程列表</a>
       <a class="link" id="logout-link" href="{{ logout_url }}">退出</a>
     </div>
   </header>

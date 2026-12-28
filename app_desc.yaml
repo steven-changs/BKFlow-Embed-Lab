@@ -56,6 +56,9 @@ modules:
           - name: LAB_ENABLE_OPERATE
             value: "false"
             description: 任务操作开关，首版关闭
+          - name: LAB_ENABLE_TEMPLATE_LIST
+            value: "true"
+            description: 流程列表页面开关（调用网关 get_template_list 并支持申请 Token 加载 iframe）
           - name: LAB_ENABLE_PROVISION
             value: "false"
             description: 资源准备开关（通过固定 API 复制本租户模板/创建任务），默认关闭

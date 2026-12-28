@@ -397,6 +397,16 @@ h2 {
   min-height: 120px;
 }
 
+.template-canvas-host {
+  height: 520px;
+  min-height: 360px;
+  margin-top: 14px;
+}
+
+.template-canvas-host .empty-state {
+  min-height: 360px;
+}
+
 [hidden] {
   display: none !important;
 }

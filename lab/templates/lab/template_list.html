@@ -1,0 +1,78 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>流程列表 · BKFlow 画布验收台</title>
+  <link rel="stylesheet" href="{% static 'lab/app.css' %}">
+</head>
+<body>
+<div id="template-list-app"
+     data-mode="{{ mode }}"
+     data-mock="{{ is_mock|yesno:'true,false' }}"
+     data-list-url="{% url 'lab_api_template_list' %}"
+     data-open-url="{% url 'lab_api_template_list_open' %}">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-main">BKFlow 画布验收台 · 流程列表</span>
+      <span class="brand-sub">Template List</span>
+    </div>
+    <div class="topbar-meta">
+      <span class="chip">环境：{% if mode == 'pmc' %}PMC 实测{% else %}本地模拟{% endif %}</span>
+      <span class="chip">租户：{{ identity_tenant }}</span>
+      <span class="chip">用户：{{ identity_name }}</span>
+      <a class="link" href="{% url 'lab_index' %}">返回验收台</a>
+      <a class="link" id="logout-link" href="{{ logout_url }}">退出</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <main class="main">
+      <div class="panel-head">
+        <h1>流程列表</h1>
+        <p class="muted">后端使用当前登录用户的蓝鲸登录态和真实租户调用 BKFlow 网关模板列表接口，仅展示当前租户可见的流程；每行可申请只读 Token 并加载固定 iframe 画布。</p>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-actions">
+          <button type="button" class="btn" id="template-list-refresh">刷新列表</button>
+        </div>
+      </div>
+      <div class="status-line" id="template-list-status">正在加载流程列表…</div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>模板 ID</th>
+              <th>流程名称</th>
+              <th>租户</th>
+              <th>版本</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="template-list-body"></tbody>
+        </table>
+      </div>
+      <div class="canvas-host template-canvas-host" id="template-canvas-host">
+        <div class="empty-state" id="template-canvas-empty">请选择流程并点击“申请 Token 并加载画布”</div>
+        <iframe name="template-canvas-frame"
+                id="template-canvas-frame"
+                class="canvas-frame"
+                title="BKFlow 流程画布"
+                referrerpolicy="no-referrer"
+                hidden></iframe>
+      </div>
+      <form id="template-open-form"
+            method="post"
+            action="{% url 'lab_api_template_list_open' %}"
+            target="template-canvas-frame"
+            hidden>
+        {% csrf_token %}
+        <input type="hidden" name="template_id" id="template-open-id" value="">
+      </form>
+    </main>
+  </div>
+</div>
+<script src="{% static 'lab/template_list.js' %}"></script>
+</body>
+</html>

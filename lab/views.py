@@ -85,6 +85,13 @@ DEFAULT_MESSAGES = {
     "provision_source_unavailable": "公共模板场景未配置，无法准备资源",
     "gateway_resource_invalid": "网关返回的资源编号无效",
     "gateway_tenant_mismatch": "网关返回的资源租户与当前身份不一致",
+    "gateway_malformed": "BKFlow 网关返回数据格式异常",
+    "gateway_http_error": "BKFlow 网关返回异常状态",
+    "gateway_unreachable": "无法连接 BKFlow 网关",
+    "gateway_unexpected_redirect": "BKFlow 网关返回了非预期跳转",
+    "template_list_disabled": "流程列表页面尚未开启",
+    "template_id_invalid": "流程编号无效",
+    "template_not_visible": "该流程不在当前租户可见范围内",
     "method_not_allowed": "请求方法不被允许",
 }
 
@@ -279,6 +286,35 @@ def index(request: HttpRequest) -> HttpResponse:
     return render(request, "lab/index.html", context)
 
 
+def template_list_page(request: HttpRequest) -> HttpResponse:
+    """独立流程列表页面：展示当前租户可见模板并支持申请 Token 打开画布。"""
+    if settings.LAB_MOCK_ALLOWED and request.method == "GET":
+        if not request.session.get(MOCK_SESSION_KEY):
+            return redirect("lab_mock_login_page")
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=new_trace_id())
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _error_response(
+            request,
+            category="template_list_disabled",
+            status=403,
+            trace_id=new_trace_id(),
+        )
+    return render(
+        request,
+        "lab/template_list.html",
+        {
+            "mode": settings.LAB_MODE,
+            "is_mock": identity.is_mock,
+            "identity_name": identity.masked_name,
+            "identity_tenant": identity.tenant_id,
+            "logout_url": reverse("lab_mock_logout") if identity.is_mock else reverse("lab_logout"),
+        },
+    )
+
+
 def logout_view(request: HttpRequest) -> HttpResponse:
     """清理本应用会话状态；不读取或删除 BKFlow 登录 Cookie。"""
     if settings.LAB_MOCK_ALLOWED:
@@ -420,6 +456,125 @@ def api_scenarios(request: HttpRequest) -> HttpResponse:
     except policy.PolicyError as exc:
         return _json(_error_payload(exc.category, new_trace_id()), exc.status)
     return _json({"ok": True, "space_ready": bool(config.space_id), "scenarios": scenarios})
+
+
+def api_template_list(request: HttpRequest) -> HttpResponse:
+    """以当前登录用户身份调用 BKFlow 获取当前租户可见的流程列表。"""
+    method_error = _require_method(request, ("GET",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        templates = get_gateway().list_templates(
+            space_id=config.space_id,
+            tenant_id=identity.tenant_id,
+            user_token=credential,
+        )
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        logger.warning("template_list_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    logger.info("template_list_ok tenant=%s count=%s trace=%s", identity.tenant_id, len(templates), trace_id)
+    return _json({"ok": True, "trace_id": trace_id, "space_id": config.space_id, "templates": templates})
+
+
+def _parse_template_open_body(request: HttpRequest) -> str:
+    """流程列表打开接口只接受唯一 template_id，且必须是正整数数字字符串。"""
+    content_type = (request.content_type or "").lower()
+    if "application/json" in content_type:
+        try:
+            data = json.loads(request.body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise RequestError("body_invalid") from exc
+    else:
+        data = request.POST.dict()
+    if not isinstance(data, dict):
+        raise RequestError("body_invalid")
+    keys = set(data) - {"csrfmiddlewaretoken"}
+    if keys != {"template_id"}:
+        raise RequestError("unexpected_parameter")
+    template_id = data.get("template_id")
+    if not isinstance(template_id, str) or not template_id.isdigit() or template_id.startswith("0"):
+        raise RequestError("template_id_invalid")
+    if len(template_id) > 16:
+        raise RequestError("template_id_invalid")
+    return template_id
+
+
+def api_template_list_open(request: HttpRequest) -> HttpResponse:
+    """校验模板在当前租户列表内后申请 VIEW 票据并 303 跳转固定画布路由。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _error_response(request, category="template_list_disabled", status=403, trace_id=trace_id)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    try:
+        template_id = _parse_template_open_body(request)
+    except RequestError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    try:
+        config = policy.load_config()
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        visible_templates = gateway.list_templates(
+            space_id=config.space_id,
+            tenant_id=identity.tenant_id,
+            user_token=credential,
+        )
+        if not any(item.get("id") == template_id for item in visible_templates):
+            return _error_response(request, category="template_not_visible", status=403, trace_id=trace_id)
+        grant = gateway.apply_token_for_resource(
+            space_id=config.space_id,
+            resource_type="TEMPLATE",
+            resource_id=template_id,
+            permission_type="VIEW",
+            tenant_id=identity.tenant_id,
+            username=identity.username,
+            user_token=credential,
+        )
+        resolved = policy.ResolvedScenario(
+            key=f"template_{template_id}",
+            label="流程画布",
+            kind="template_view",
+            resource_type="TEMPLATE",
+            permission_type="VIEW",
+            resource_id=template_id,
+            space_id=config.space_id,
+            sdk_enabled=False,
+            path_template=policy.ALLOWED_KINDS["template_view"]["path"],
+        )
+        embed_url = build_embed_url(request, resolved, grant.token)
+    except policy.PolicyError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except IdentityError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except GatewayError as exc:
+        logger.warning("template_list_open_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    except EmbedError as exc:
+        return _error_response(request, category=exc.category, status=exc.status, trace_id=trace_id)
+    logger.info("template_list_open_ok template_id=%s tenant=%s trace=%s", template_id, identity.tenant_id, trace_id)
+    response = HttpResponseRedirect(embed_url)
+    response.status_code = 303
+    response["Cache-Control"] = "no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 def api_embed_ticket(request: HttpRequest) -> HttpResponse:
