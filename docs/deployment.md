@@ -34,7 +34,7 @@ LAB_LOG_LEVEL=INFO
 
 - `BKFLOW_SITE_URL`、`BKFLOW_GATEWAY_BASE` 必须 HTTPS、不含用户信息/查询串/片段；站点地址保留部署前缀与结尾斜杠。
 - `LAB_ENABLE_PROVISION=true` 时流程列表开放“创建流程 / 复制流程 / 编辑流程 / 重命名 / 删除流程 / 创建任务 / 授权”，默认关闭且仅允许 `LAB_PROVISION_TENANTS` 中角色的用户执行管理操作；被授权用户按授权级别可编辑或重命名对应流程。
-- “授权”记录保存在本应用数据表 `lab_templategrant` 中，`bin/pre_release.sh` 的 `migrate` 会自动建表；不保存票据、凭据或流程树。
+- “授权”记录保存在本应用数据表 `lab_templategrant` 中，`bin/pre_release.sh` 的 `migrate` 会自动建表；`system` 租户 `space_admin` 通过“用户授权”入口授予任意租户普通用户的平台 `edit`/`task` 能力保存在 `lab_usercapabilitygrant` 表；两表均不保存票据、凭据或流程树。
 - `BKPAAS_APP_ID`/`BKPAAS_APP_SECRET` 是**新 SaaS 自己的应用身份**，禁止复用 `bk_sops` 或旧应用密钥。
 - `LAB_CSRF_TRUSTED_ORIGINS` 仅当存在跨域访问来源时填写 `https://<实际域名>`。
 - 需要 MySQL 附加资源承载 BlueApps 登录用户、会话、缓存表与流程授权表。若平台未自动创建，`app_desc.yaml` 的 `addons.mysql` 已声明；实际资源名称/配额以平台创建向导为准。

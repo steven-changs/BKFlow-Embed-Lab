@@ -2040,3 +2040,184 @@ class TemplateCrudGatewayAdapterTests(LabTestMixin, TestCase):
             )
         self.assertEqual(ctx.exception.category, "template_delete_referenced")
         self.assertEqual(ctx.exception.status, 409)
+
+
+class PlatformCapabilityTests(LabTestMixin, TestCase):
+    """普通用户租户可见性与平台管理员的编辑/任务能力授权。"""
+
+    def post_json(self, client: Client, path: str, payload: dict | None = None):
+        return client.post(
+            path,
+            payload if payload is not None else {},
+            content_type="application/json",
+        )
+
+    def test_normal_users_only_see_their_tenant_templates(self) -> None:
+        """三个普通用户只能看到自己租户可见的流程，默认无管理/任务/平台授权入口。"""
+        expected = {
+            "system-normal1": {"901", "902"},
+            "canway-normal1": {"901", "911"},
+            "zhongjin-normal1": {"901", "921"},
+        }
+        for key, expected_ids in expected.items():
+            client = self.login(Client(), key)
+            data = client.get("/api/template-list/").json()
+            self.assertTrue(data["ok"])
+            ids = {item["id"] for item in data["templates"]}
+            self.assertEqual(ids, expected_ids, msg=key)
+            self.assertFalse(data["can_manage"], msg=key)
+            self.assertFalse(data["can_task"], msg=key)
+            self.assertFalse(data["can_platform_authorize"], msg=key)
+            for item in data["templates"]:
+                self.assertFalse(item["can_edit"], msg=key)
+                self.assertFalse(item["can_delete"], msg=key)
+                self.assertFalse(item["can_task"], msg=key)
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_platform_admin_grants_edit_capability_to_normal_user(self) -> None:
+        """system 空间管理员可给同租户普通用户授予编辑能力，无需修改 LAB_USERS 角色。"""
+        admin = self.login(Client(), "system_admin")
+        listing = admin.get("/api/template-list/").json()
+        self.assertTrue(listing["can_platform_authorize"])
+
+        data = admin.get("/api/template-list/capabilities/").json()
+        self.assertTrue(data["ok"])
+        users = {item["username"]: item for item in data["users"]}
+        for username, tenant in (
+            ("system-normal1", "system"),
+            ("canway-normal1", "canway"),
+            ("zhongjin-normal1", "zhongjin"),
+        ):
+            self.assertIn(username, users)
+            self.assertEqual(users[username]["tenant_id"], tenant)
+
+        grant = self.post_json(
+            admin,
+            "/api/template-list/capability/",
+            {"username": "canway-normal1", "capabilities": ["edit"]},
+        )
+        self.assertEqual(grant.status_code, 200)
+        self.assertEqual(
+            grant.json()["grants"],
+            [{"username": "canway-normal1", "tenant_id": "canway", "capability": "edit"}],
+        )
+
+        normal = self.login(Client(), "canway-normal1")
+        me = normal.get("/api/me/").json()
+        self.assertEqual(me["user"]["roles"], ["viewer"])
+        self.assertTrue(me["features"]["edit_flow"])
+        self.assertFalse(me["features"]["task_operate"])
+        self.assertEqual(me["features"]["capabilities"], ["edit"])
+
+        listing = normal.get("/api/template-list/").json()
+        self.assertTrue(listing["can_manage"])
+        self.assertFalse(listing["can_task"])
+        items = {item["id"]: item for item in listing["templates"]}
+        self.assertTrue(items["911"]["can_edit"])
+        self.assertTrue(items["911"]["can_delete"])
+        self.assertTrue(items["911"]["can_authorize"])
+        self.assertFalse(items["911"]["can_task"])
+        self.assertFalse(items["901"]["writable"])
+
+        self.assertEqual(self.post_json(normal, "/api/template-list/create/").status_code, 200)
+        edit = normal.post("/api/template-list/edit/", {"template_id": "911"})
+        self.assertEqual(edit.status_code, 303)
+        denied_task = self.post_json(normal, "/api/template-list/task/", {"template_id": "911"})
+        self.assertEqual(denied_task.status_code, 403)
+        self.assertEqual(denied_task.json()["category"], "provision_not_allowed")
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_task_capability_only_allows_task_creation(self) -> None:
+        """只授予任务操作能力时，普通用户可创建任务但不能创建或编辑流程。"""
+        admin = self.login(Client(), "system_admin")
+        grant = self.post_json(
+            admin,
+            "/api/template-list/capability/",
+            {"username": "zhongjin-normal1", "capabilities": ["task"]},
+        )
+        self.assertEqual(grant.status_code, 200)
+
+        normal = self.login(Client(), "zhongjin-normal1")
+        listing = normal.get("/api/template-list/").json()
+        self.assertFalse(listing["can_manage"])
+        self.assertTrue(listing["can_task"])
+        items = {item["id"]: item for item in listing["templates"]}
+        self.assertFalse(items["921"]["can_edit"])
+        self.assertTrue(items["921"]["can_task"])
+        created = self.post_json(normal, "/api/template-list/task/", {"template_id": "921"})
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.json()["created"]["resource_type"], "TASK")
+        denied_create = self.post_json(normal, "/api/template-list/create/")
+        self.assertEqual(denied_create.status_code, 403)
+        self.assertEqual(denied_create.json()["category"], "provision_not_allowed")
+        denied_edit = normal.post("/api/template-list/edit/", {"template_id": "921"})
+        self.assertEqual(denied_edit.status_code, 403)
+        self.assertIn("template_edit_not_allowed", denied_edit.content.decode("utf-8"))
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_platform_grant_validation_permission_and_revoke(self) -> None:
+        """平台授权校验目标/能力参数，非平台管理员拒绝，撤销后能力立即失效。"""
+        admin = self.login(Client(), "system_admin")
+        cases = [
+            ({"username": "nobody", "capabilities": ["edit"]}, "capability_user_invalid"),
+            ({"username": "system_admin", "capabilities": ["edit"]}, "template_grant_self"),
+            ({"username": "canway-normal1", "capabilities": ["delete"]}, "capability_invalid"),
+            ({"username": "canway-normal1", "capabilities": "edit"}, "capability_invalid"),
+            ({"username": "canway-normal1", "capabilities": ["edit"], "tenant": "canway"}, "unexpected_parameter"),
+        ]
+        for payload, category in cases:
+            resp = self.post_json(admin, "/api/template-list/capability/", payload)
+            self.assertEqual(resp.status_code, 400, msg=category)
+            self.assertEqual(resp.json()["category"], category)
+
+        editor = self.login(Client(), "canway_editor")
+        denied_get = editor.get("/api/template-list/capabilities/")
+        self.assertEqual(denied_get.status_code, 403)
+        self.assertEqual(denied_get.json()["category"], "platform_admin_not_allowed")
+        denied_post = self.post_json(
+            editor,
+            "/api/template-list/capability/",
+            {"username": "canway-normal1", "capabilities": ["edit"]},
+        )
+        self.assertEqual(denied_post.status_code, 403)
+        self.assertEqual(denied_post.json()["category"], "platform_admin_not_allowed")
+
+        self.assertEqual(
+            self.post_json(
+                admin,
+                "/api/template-list/capability/",
+                {"username": "canway-normal1", "capabilities": ["edit", "task"]},
+            ).status_code,
+            200,
+        )
+        revoke = self.post_json(
+            admin,
+            "/api/template-list/capability/revoke/",
+            {"username": "canway-normal1", "capability": "edit"},
+        )
+        self.assertEqual(revoke.status_code, 200)
+        self.assertTrue(revoke.json()["revoked"])
+        self.assertEqual(
+            revoke.json()["grants"],
+            [{"username": "canway-normal1", "tenant_id": "canway", "capability": "task"}],
+        )
+        normal = self.login(Client(), "canway-normal1")
+        listing = normal.get("/api/template-list/").json()
+        self.assertFalse(listing["can_manage"])
+        self.assertTrue(listing["can_task"])
+
+    @override_settings(LAB_ENABLE_PROVISION=False)
+    def test_platform_capability_endpoints_disabled_when_feature_off(self) -> None:
+        """关闭流程操作开关时平台授权接口拒绝且不调用网关。"""
+        admin = self.login(Client(), "system_admin")
+        get_resp = admin.get("/api/template-list/capabilities/")
+        self.assertEqual(get_resp.status_code, 403)
+        self.assertEqual(get_resp.json()["category"], "provision_disabled")
+        post_resp = self.post_json(
+            admin,
+            "/api/template-list/capability/",
+            {"username": "canway-normal1", "capabilities": ["edit"]},
+        )
+        self.assertEqual(post_resp.status_code, 403)
+        self.assertEqual(post_resp.json()["category"], "provision_disabled")
+        self.assertEqual(self.gateway().calls, [])

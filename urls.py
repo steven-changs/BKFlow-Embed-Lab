@@ -28,6 +28,13 @@ urlpatterns = [
     path("api/template-list/grants/", views.api_template_list_grants, name="lab_api_template_list_grants"),
     path("api/template-list/grant/", views.api_template_list_grant, name="lab_api_template_list_grant"),
     path("api/template-list/revoke/", views.api_template_list_revoke, name="lab_api_template_list_revoke"),
+    path("api/template-list/capabilities/", views.api_template_list_capabilities, name="lab_api_template_list_capabilities"),
+    path("api/template-list/capability/", views.api_template_list_capability, name="lab_api_template_list_capability"),
+    path(
+        "api/template-list/capability/revoke/",
+        views.api_template_list_capability_revoke,
+        name="lab_api_template_list_capability_revoke",
+    ),
     path("api/embed-ticket/", views.api_embed_ticket, name="lab_api_embed_ticket"),
     path("api/token/apply/", views.api_token_apply, name="lab_api_token_apply"),
     path("api/embed-launch/", views.api_embed_launch, name="lab_api_embed_launch"),

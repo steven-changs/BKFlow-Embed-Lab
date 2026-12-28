@@ -46,27 +46,26 @@
 - `canway`：普通只读用户 `viewer`（用于 I03/I05 等）；如需验证私有副本编辑，另配一名 `editor`；
 - `zhongjin`：普通只读用户 `viewer`；如需验证编辑，另配 `editor`。
 
-结构示例（占位符替换为真实用户名与租户）：
+完整示例（`system_admin` / `canway_alice` / `canway_editor` / `zhongjin_alice` 为本地模拟与既有示例用户；如果平台已有其他真实用户名，请保留原条目后合并，不要整体覆盖环境变量）：
 
 ```json
 {
-  "<canway测试用户名>": {"tenant_id": "canway", "roles": ["viewer"]},
-  "<zhongjin测试用户名>": {"tenant_id": "zhongjin", "roles": ["viewer"]},
-  "<system测试用户名>": {"tenant_id": "system", "roles": ["space_admin", "editor", "viewer"]}
-}
-```
-
-已新增的普通测试用户（`viewer` 角色；保留原有管理员/编辑者条目后追加到 `LAB_USERS`）：
-
-```json
-{
+  "system_admin": {"tenant_id": "system", "roles": ["space_admin", "editor", "viewer"]},
+  "canway_alice": {"tenant_id": "canway", "roles": ["viewer"]},
+  "canway_editor": {"tenant_id": "canway", "roles": ["editor", "viewer"]},
+  "zhongjin_alice": {"tenant_id": "zhongjin", "roles": ["viewer"]},
   "system-normal1": {"tenant_id": "system", "roles": ["viewer"]},
   "canway-normal1": {"tenant_id": "canway", "roles": ["viewer"]},
   "zhongjin-normal1": {"tenant_id": "zhongjin", "roles": ["viewer"]}
 }
 ```
 
-说明：`LAB_USERS` 只需要用户名、可信租户与验收台角色；用户姓名由蓝鲸登录态的 `display_name`/`nickname` 提供，邮箱不参与本应用鉴权，无需写入环境变量。若这三名普通用户需要全局创建/删除/授权能力，将角色调整为 `["editor", "viewer"]` 或修改 `LAB_PROVISION_ROLES`；否则可由同租户 `editor`/`space_admin` 在流程列表页按流程授予查看或编辑权限。
+说明：
+- `roles` 是验收台默认角色，不是蓝鲸管理员角色：`viewer` 可登录、查看本租户可见流程并申请 VIEW 票据；`editor`/`space_admin` 在 `LAB_ENABLE_PROVISION=true` 且租户命中 `LAB_PROVISION_TENANTS` 时拥有创建/复制/编辑/重命名/删除/创建任务/同租户授权能力。
+- **平台用户授权**：`system` 租户的 `space_admin`（例如 `system_admin`）在流程列表页使用“用户授权”入口，可给任意租户的普通用户授予 `edit`（编辑流程）或 `task`（任务操作，当前落实为创建任务）能力，授权记录保存在 `lab_usercapabilitygrant` 表。被授权用户无需改成 `editor` 角色，仍保持 `viewer` 即可在登录后使用对应能力；撤销后立即失效。
+- 列表可见性按租户隔离：`system-normal1` 看到 system 自有流程；`canway-normal1` 看到 canway 自有流程 + system 共享的已发布流程；`zhongjin-normal1` 同理；互相看不到其他租户私有流程。
+- 申请 Token 不要求管理员身份：任意已登录用户都可申请可见流程的 VIEW 票据；EDIT 票据/流程管理需要编辑权限（角色、同租户按流程授权或平台 `edit` 能力）；创建任务需要角色或平台 `task` 能力。
+- `LAB_USERS` 只需要用户名、可信租户与验收台角色；用户姓名来自蓝鲸登录态的 `display_name`/`nickname`，邮箱不参与鉴权，无需写入环境变量。
 
 规则：
 

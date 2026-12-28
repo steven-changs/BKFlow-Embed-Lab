@@ -21,7 +21,10 @@
      data-users-url="{% url 'lab_api_template_list_users' %}"
      data-grants-url="{% url 'lab_api_template_list_grants' %}"
      data-grant-url="{% url 'lab_api_template_list_grant' %}"
-     data-revoke-url="{% url 'lab_api_template_list_revoke' %}">
+     data-revoke-url="{% url 'lab_api_template_list_revoke' %}"
+     data-capabilities-url="{% url 'lab_api_template_list_capabilities' %}"
+     data-capability-url="{% url 'lab_api_template_list_capability' %}"
+     data-capability-revoke-url="{% url 'lab_api_template_list_capability_revoke' %}">
   <header class="topbar">
     <div class="brand">
       <span class="brand-main">BKFlow 画布验收台 · 流程列表</span>
@@ -55,6 +58,7 @@
         <div class="toolbar-actions">
           <button type="button" class="btn" id="template-list-refresh">刷新列表</button>
           <button type="button" class="btn btn-primary" id="template-create" hidden>创建流程</button>
+          <button type="button" class="btn btn-primary" id="platform-grant-open" hidden>用户授权</button>
         </div>
       </div>
       <div class="status-line" id="template-list-status">正在加载流程列表…</div>
@@ -95,6 +99,30 @@
         </div>
         <div class="status-line" id="template-grant-status"></div>
         <ul class="grant-list" id="template-grant-list"></ul>
+      </div>
+      <div class="manage-panel" id="platform-grant-panel" hidden>
+        <h2>平台用户授权 <span class="muted">仅 system 租户空间管理员可用</span></h2>
+        <p class="muted">可为任意租户的验收用户授予“编辑流程”或“任务操作”能力；被授权用户仍只能访问自己租户可见的流程与任务，普通用户无需改成 editor 角色。</p>
+        <div class="manage-form">
+          <label class="field">
+            <span>目标用户</span>
+            <select id="platform-user-select"></select>
+          </label>
+          <label class="checkbox-field">
+            <input type="checkbox" id="platform-cap-edit">
+            <span>编辑流程（创建/复制/编辑/重命名/删除/同租户授权）</span>
+          </label>
+          <label class="checkbox-field">
+            <input type="checkbox" id="platform-cap-task">
+            <span>任务操作（创建任务等）</span>
+          </label>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-primary" id="platform-cap-save">保存授权</button>
+            <button type="button" class="btn" id="platform-grant-close">关闭</button>
+          </div>
+        </div>
+        <div class="status-line" id="platform-grant-status"></div>
+        <ul class="grant-list" id="platform-grant-list"></ul>
       </div>
       <div class="table-wrap">
         <table class="data-table">

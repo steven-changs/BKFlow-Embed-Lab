@@ -18,7 +18,7 @@ from django.http import (
 from django.shortcuts import redirect, render
 from django.urls import reverse
 
-from lab import grants, policy
+from lab import capabilities, grants, policy
 from lab.diagnostics import (
     append_report,
     get_report,
@@ -32,8 +32,10 @@ from lab.identity import (
     MOCK_SESSION_KEY,
     Identity,
     IdentityError,
+    find_directory_user,
     get_user_credential,
     is_tenant_user,
+    list_all_tenant_users,
     list_tenant_users,
     resolve_identity,
 )
@@ -102,6 +104,9 @@ DEFAULT_MESSAGES = {
     "template_grant_user_invalid": "目标用户不是当前租户的有效用户",
     "template_grant_self": "不能给当前用户自己授权",
     "template_grant_permission_invalid": "授权权限无效",
+    "platform_admin_not_allowed": "仅 system 租户空间管理员可执行平台用户授权",
+    "capability_invalid": "平台授权能力无效",
+    "capability_user_invalid": "目标用户不是有效的验收用户",
     "method_not_allowed": "请求方法不被允许",
 }
 
@@ -214,6 +219,35 @@ def _provision_allowed(identity: Identity) -> bool:
     if not getattr(settings, "LAB_ENABLE_PROVISION", False):
         return False
     return _provision_role_allowed(identity)
+
+
+def _capability_flags(identity: Identity, config: Any) -> dict:
+    """汇总角色与平台能力的实际可用权限。"""
+    feature_enabled = bool(getattr(settings, "LAB_ENABLE_PROVISION", False))
+    role_allowed = _provision_role_allowed(identity)
+    user_caps = (
+        capabilities.user_capabilities(config.space_id, identity.tenant_id, identity.username)
+        if feature_enabled
+        else set()
+    )
+    edit_allowed = bool(feature_enabled and (role_allowed or "edit" in user_caps))
+    task_allowed = bool(feature_enabled and (role_allowed or "task" in user_caps))
+    return {
+        "feature": feature_enabled,
+        "role": role_allowed,
+        "capabilities": user_caps,
+        "edit": edit_allowed,
+        "task": task_allowed,
+    }
+
+
+def _platform_admin_allowed(identity: Identity) -> bool:
+    """system 租户空间管理员作为平台管理员，可为任意租户用户授予能力。"""
+    return bool(
+        getattr(settings, "LAB_ENABLE_PROVISION", False)
+        and identity.tenant_id == "system"
+        and "space_admin" in identity.roles
+    )
 
 
 def _provision_name(prefix: str, tenant_id: str) -> str:
@@ -455,6 +489,17 @@ def api_me(request: HttpRequest) -> HttpResponse:
     except IdentityError as exc:
         return _json(_error_payload(exc.category, new_trace_id()), exc.status)
     space_ready = not readiness_reasons()
+    capabilities_set: set[str] = set()
+    edit_allowed = False
+    task_allowed = False
+    try:
+        config = policy.load_config()
+        flags = _capability_flags(identity, config)
+        capabilities_set = flags["capabilities"]
+        edit_allowed = flags["edit"]
+        task_allowed = flags["task"]
+    except policy.PolicyError:
+        pass
     return _json(
         {
             "ok": True,
@@ -470,7 +515,11 @@ def api_me(request: HttpRequest) -> HttpResponse:
                 "edit": bool(settings.LAB_ENABLE_EDIT),
                 "task": bool(settings.LAB_ENABLE_TASK),
                 "operate": bool(settings.LAB_ENABLE_OPERATE),
-                "provision": _provision_allowed(identity),
+                "provision": bool(edit_allowed or task_allowed),
+                "edit_flow": edit_allowed,
+                "task_operate": task_allowed,
+                "capabilities": sorted(capabilities_set),
+                "platform_authorize": _platform_admin_allowed(identity),
             },
             "environment": {
                 "name": "local-mock" if identity.is_mock else "pmc",
@@ -525,14 +574,15 @@ def api_template_list(request: HttpRequest) -> HttpResponse:
         logger.warning("template_list_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
         return _json(_error_payload(exc.category, trace_id), exc.status)
     logger.info("template_list_ok tenant=%s count=%s trace=%s", identity.tenant_id, len(templates), trace_id)
-    can_manage = _provision_allowed(identity)
+    flags = _capability_flags(identity, config)
+    feature_enabled = flags["feature"]
+    can_manage = flags["edit"]
     user_grants = grants.user_grant_map(config.space_id, identity.tenant_id, identity.username)
     counts = (
         grants.grant_counts(config.space_id, identity.tenant_id, [item.get("id", "") for item in templates])
         if can_manage
         else {}
     )
-    feature_enabled = bool(settings.LAB_ENABLE_PROVISION)
     for item in templates:
         template_id = item.get("id", "")
         writable = bool(item.get("tenant") and item.get("tenant") == identity.tenant_id)
@@ -542,6 +592,7 @@ def api_template_list(request: HttpRequest) -> HttpResponse:
         item["can_edit"] = bool(feature_enabled and writable and (can_manage or grant_permission == "edit"))
         item["can_delete"] = bool(can_manage and writable)
         item["can_authorize"] = bool(can_manage and writable)
+        item["can_task"] = bool(feature_enabled and flags["task"])
         if can_manage:
             item["grant_count"] = counts.get(template_id, 0)
     return _json(
@@ -550,6 +601,9 @@ def api_template_list(request: HttpRequest) -> HttpResponse:
             "trace_id": trace_id,
             "space_id": config.space_id,
             "can_manage": can_manage,
+            "can_task": bool(feature_enabled and flags["task"]),
+            "can_platform_authorize": _platform_admin_allowed(identity),
+            "capabilities": sorted(flags["capabilities"]),
             "templates": templates,
         }
     )
@@ -690,10 +744,10 @@ def _is_template_writable(identity: Identity, target: dict) -> bool:
     return bool(target.get("tenant") and target.get("tenant") == identity.tenant_id)
 
 
-def _require_manage_role(identity: Identity, trace_id: str) -> HttpResponse | None:
-    if not settings.LAB_ENABLE_PROVISION:
+def _require_edit_permission(identity: Identity, config: Any, trace_id: str) -> HttpResponse | None:
+    if not getattr(settings, "LAB_ENABLE_PROVISION", False):
         return _json(_error_payload("provision_disabled", trace_id), 403)
-    if not _provision_role_allowed(identity):
+    if not _capability_flags(identity, config)["edit"]:
         return _json(_error_payload("provision_not_allowed", trace_id), 403)
     return None
 
@@ -732,7 +786,7 @@ def api_template_list_edit(request: HttpRequest) -> HttpResponse:
         if not _is_template_writable(identity, target):
             return _error_response(request, category="template_not_writable", status=403, trace_id=trace_id)
         user_permission = grants.user_grant_map(config.space_id, identity.tenant_id, identity.username).get(template_id, "")
-        if not (_provision_role_allowed(identity) or user_permission == "edit"):
+        if not (_capability_flags(identity, config)["edit"] or user_permission == "edit"):
             return _error_response(request, category="template_edit_not_allowed", status=403, trace_id=trace_id)
         grant = gateway.apply_token_for_resource(
             space_id=config.space_id,
@@ -813,7 +867,7 @@ def api_template_list_update(request: HttpRequest) -> HttpResponse:
         if not _is_template_writable(identity, target):
             return _json(_error_payload("template_not_writable", trace_id), 403)
         user_permission = grants.user_grant_map(config.space_id, identity.tenant_id, identity.username).get(template_id, "")
-        if not (_provision_role_allowed(identity) or user_permission == "edit"):
+        if not (_capability_flags(identity, config)["edit"] or user_permission == "edit"):
             return _json(_error_payload("template_edit_not_allowed", trace_id), 403)
         updated = gateway.update_template(
             space_id=config.space_id,
@@ -857,9 +911,8 @@ def api_template_list_delete(request: HttpRequest) -> HttpResponse:
         identity = resolve_identity(request)
     except IdentityError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
-    role_error = _require_manage_role(identity, trace_id)
-    if role_error:
-        return role_error
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
     try:
         data = _parse_json_fields(request, required={"template_id"})
         template_id = _validate_template_id(data.get("template_id"))
@@ -867,6 +920,9 @@ def api_template_list_delete(request: HttpRequest) -> HttpResponse:
         return _json(_error_payload(exc.category, trace_id), exc.status)
     try:
         config = policy.load_config()
+        permission_error = _require_edit_permission(identity, config, trace_id)
+        if permission_error:
+            return permission_error
         credential = get_user_credential(request, identity)
         gateway = get_gateway()
         _, target = _find_visible_template(
@@ -914,9 +970,15 @@ def api_template_list_users(request: HttpRequest) -> HttpResponse:
         identity = resolve_identity(request)
     except IdentityError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
-    role_error = _require_manage_role(identity, trace_id)
-    if role_error:
-        return role_error
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    try:
+        config = policy.load_config()
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    permission_error = _require_edit_permission(identity, config, trace_id)
+    if permission_error:
+        return permission_error
     return _json({"ok": True, "trace_id": trace_id, "users": list_tenant_users(identity)})
 
 
@@ -932,9 +994,15 @@ def api_template_list_grants(request: HttpRequest) -> HttpResponse:
         identity = resolve_identity(request)
     except IdentityError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
-    role_error = _require_manage_role(identity, trace_id)
-    if role_error:
-        return role_error
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    try:
+        config = policy.load_config()
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    permission_error = _require_edit_permission(identity, config, trace_id)
+    if permission_error:
+        return permission_error
     try:
         params = request.GET.dict()
         if set(params) != {"template_id"}:
@@ -943,7 +1011,6 @@ def api_template_list_grants(request: HttpRequest) -> HttpResponse:
     except RequestError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
     try:
-        config = policy.load_config()
         credential = get_user_credential(request, identity)
         gateway = get_gateway()
         _, target = _find_visible_template(
@@ -984,9 +1051,15 @@ def api_template_list_grant(request: HttpRequest) -> HttpResponse:
         identity = resolve_identity(request)
     except IdentityError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
-    role_error = _require_manage_role(identity, trace_id)
-    if role_error:
-        return role_error
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    try:
+        config = policy.load_config()
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    permission_error = _require_edit_permission(identity, config, trace_id)
+    if permission_error:
+        return permission_error
     try:
         data = _parse_json_fields(request, required={"template_id", "username", "permission"})
         template_id = _validate_template_id(data.get("template_id"))
@@ -1005,7 +1078,6 @@ def api_template_list_grant(request: HttpRequest) -> HttpResponse:
     except RequestError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
     try:
-        config = policy.load_config()
         credential = get_user_credential(request, identity)
         gateway = get_gateway()
         _, target = _find_visible_template(
@@ -1062,9 +1134,15 @@ def api_template_list_revoke(request: HttpRequest) -> HttpResponse:
         identity = resolve_identity(request)
     except IdentityError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
-    role_error = _require_manage_role(identity, trace_id)
-    if role_error:
-        return role_error
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    try:
+        config = policy.load_config()
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    permission_error = _require_edit_permission(identity, config, trace_id)
+    if permission_error:
+        return permission_error
     try:
         data = _parse_json_fields(request, required={"template_id", "username"})
         template_id = _validate_template_id(data.get("template_id"))
@@ -1074,7 +1152,6 @@ def api_template_list_revoke(request: HttpRequest) -> HttpResponse:
     except RequestError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
     try:
-        config = policy.load_config()
         credential = get_user_credential(request, identity)
         gateway = get_gateway()
         _, target = _find_visible_template(
@@ -1107,6 +1184,151 @@ def api_template_list_revoke(request: HttpRequest) -> HttpResponse:
             "trace_id": trace_id,
             "revoked": revoked,
             "grants": grants.list_grants(config.space_id, identity.tenant_id, template_id),
+        }
+    )
+
+
+def _require_platform_admin(identity: Identity, trace_id: str) -> HttpResponse | None:
+    if not getattr(settings, "LAB_ENABLE_PROVISION", False):
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    if not _platform_admin_allowed(identity):
+        return _json(_error_payload("platform_admin_not_allowed", trace_id), 403)
+    return None
+
+
+def api_template_list_capabilities(request: HttpRequest) -> HttpResponse:
+    """平台管理员查看所有租户用户及已授予的编辑/任务能力。"""
+    method_error = _require_method(request, ("GET",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    permission_error = _require_platform_admin(identity, trace_id)
+    if permission_error:
+        return permission_error
+    try:
+        config = policy.load_config()
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "users": list_all_tenant_users(identity),
+            "grants": capabilities.list_capabilities(config.space_id),
+        }
+    )
+
+
+def api_template_list_capability(request: HttpRequest) -> HttpResponse:
+    """平台管理员覆盖授予某用户编辑流程/任务操作能力。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    permission_error = _require_platform_admin(identity, trace_id)
+    if permission_error:
+        return permission_error
+    try:
+        data = _parse_json_fields(request, required={"username", "capabilities"})
+        username = data.get("username")
+        if not isinstance(username, str) or not username.strip() or username != username.strip() or len(username) > 128:
+            raise RequestError("capability_user_invalid")
+        raw_capabilities = data.get("capabilities")
+        if not isinstance(raw_capabilities, list):
+            raise RequestError("capability_invalid")
+        if any(not isinstance(cap, str) or cap not in capabilities.VALID_CAPABILITIES for cap in raw_capabilities):
+            raise RequestError("capability_invalid")
+        if username == identity.username:
+            raise RequestError("template_grant_self")
+        target = find_directory_user(username)
+        if target is None:
+            raise RequestError("capability_user_invalid")
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        capabilities.set_user_capabilities(
+            space_id=config.space_id,
+            tenant_id=target["tenant_id"],
+            username=username,
+            capabilities=set(raw_capabilities),
+            granted_by=identity.username,
+        )
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    logger.info(
+        "user_capability_saved tenant=%s capabilities=%s trace=%s",
+        target["tenant_id"],
+        ",".join(sorted(set(raw_capabilities))),
+        trace_id,
+    )
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "grant": {
+                "username": username,
+                "tenant_id": target["tenant_id"],
+                "capabilities": sorted(set(raw_capabilities)),
+            },
+            "grants": capabilities.list_capabilities(config.space_id),
+        }
+    )
+
+
+def api_template_list_capability_revoke(request: HttpRequest) -> HttpResponse:
+    """平台管理员撤销某用户的单项平台能力。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    if not settings.LAB_ENABLE_TEMPLATE_LIST:
+        return _json(_error_payload("template_list_disabled", trace_id), 403)
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    permission_error = _require_platform_admin(identity, trace_id)
+    if permission_error:
+        return permission_error
+    try:
+        data = _parse_json_fields(request, required={"username", "capability"})
+        username = data.get("username")
+        if not isinstance(username, str) or not username.strip() or username != username.strip() or len(username) > 128:
+            raise RequestError("capability_user_invalid")
+        capability = data.get("capability")
+        if capability not in capabilities.VALID_CAPABILITIES:
+            raise RequestError("capability_invalid")
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        config = policy.load_config()
+        revoked = capabilities.revoke_capability_by_username(
+            space_id=config.space_id,
+            username=username,
+            capability=capability,
+        ) > 0
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    logger.info("user_capability_revoked capability=%s revoked=%s trace=%s", capability, revoked, trace_id)
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "revoked": revoked,
+            "grants": capabilities.list_capabilities(config.space_id),
         }
     )
 
@@ -1628,8 +1850,6 @@ def _api_template_manage(request: HttpRequest, action: str) -> HttpResponse:
         return _json(_error_payload(exc.category, trace_id), exc.status)
     if not settings.LAB_ENABLE_PROVISION:
         return _json(_error_payload("provision_disabled", trace_id), 403)
-    if not _provision_allowed(identity):
-        return _json(_error_payload("provision_not_allowed", trace_id), 403)
     try:
         if action == "create":
             _parse_empty_json_body(request)
@@ -1641,6 +1861,10 @@ def _api_template_manage(request: HttpRequest, action: str) -> HttpResponse:
 
     try:
         config = policy.load_config()
+        flags = _capability_flags(identity, config)
+        allowed = flags["task"] if action == "task" else flags["edit"]
+        if not allowed:
+            return _json(_error_payload("provision_not_allowed", trace_id), 403)
         credential = get_user_credential(request, identity)
         gateway = get_gateway()
         if action in ("copy", "task"):

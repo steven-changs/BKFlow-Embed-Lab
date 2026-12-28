@@ -120,6 +120,9 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 | `/api/template-list/grants/` | GET | 查询指定流程的授权记录，参数仅 `template_id` |
 | `/api/template-list/grant/` | POST | 为同租户其他用户授予流程 `view`/`edit` 权限 |
 | `/api/template-list/revoke/` | POST | 解除同租户用户对流程的授权 |
+| `/api/template-list/capabilities/` | GET | 平台管理员（system 租户 `space_admin`）查看所有租户用户与平台能力授权 |
+| `/api/template-list/capability/` | POST | 平台管理员为任意租户用户设置 `edit`/`task` 能力 |
+| `/api/template-list/capability/revoke/` | POST | 平台管理员撤销用户单项平台能力 |
 | `/api/sdk-check/` | POST | CSRF 保护；只接受 `scenario`；独立签发并调用 SDK 只读接口，返回脱敏核对字段 |
 | `/api/report/` | GET/POST | 导出当前会话脱敏记录 / 更新人工确认结论（`passed`/`failed`/`blocked`/`skipped`/`pending`） |
 | `/logout/` | GET | 清理本应用会话（不回退、不删除 BKFlow Cookie） |
@@ -210,7 +213,7 @@ Git 上传、流水线打包与部署流程分析见 `docs/ci-packaging.md`（�
 
 ## 7. 设计边界与已知限制
 
-- 流程列表中的创建/复制、编辑画布、重命名、删除与授权仅在 `LAB_ENABLE_PROVISION=true` 时开放，并受租户与角色白名单限制；同租户用户授权记录保存在本应用 `lab_templategrant` 表，仅按同租户有效用户生效。
+- 流程列表中的创建/复制、编辑画布、重命名、删除与同租户授权仅在 `LAB_ENABLE_PROVISION=true` 时开放，并受租户与角色白名单限制；同租户用户按流程授权记录保存在 `lab_templategrant` 表，`system` 租户 `space_admin` 授予任意租户用户的编辑/任务能力保存在 `lab_usercapabilitygrant` 表，均只按同租户有效用户生效；普通用户可保持 `viewer` 角色通过平台授权获得编辑/任务能力。
 - 首版不使用 `launch_id` 一次性入口，不读取 iframe 内部状态、不依赖跨域 DOM 或 `postMessage`；iframe `load` 只标记“已导航，待人工核对”。
 - 本地模拟画布仅用于离线页面/交互验证，**不能**作为 PMC 画布验收证据；真实验收必须连接 PMC 的真实 BKFlow 页面。
 - 真实 PMC 的用户登录态复用依赖 BlueApps `bk_token` 中间件与 Cookie 中的 `bk_token`；平台是否以该方式注入用户凭据、以及 BKFlow 站点是否允许本 SaaS 来源嵌入，需在 PMC 实测中核实（见阻塞清单）。

@@ -20,6 +20,9 @@
     grantsUrl: root.dataset.grantsUrl,
     grantUrl: root.dataset.grantUrl,
     revokeUrl: root.dataset.revokeUrl,
+    capabilitiesUrl: root.dataset.capabilitiesUrl,
+    capabilityUrl: root.dataset.capabilityUrl,
+    capabilityRevokeUrl: root.dataset.capabilityRevokeUrl,
   };
 
   var body = document.getElementById("template-list-body");
@@ -46,12 +49,24 @@
   var grantStatus = document.getElementById("template-grant-status");
   var grantList = document.getElementById("template-grant-list");
 
+  var platformOpen = document.getElementById("platform-grant-open");
+  var platformPanel = document.getElementById("platform-grant-panel");
+  var platformUserSelect = document.getElementById("platform-user-select");
+  var platformCapEdit = document.getElementById("platform-cap-edit");
+  var platformCapTask = document.getElementById("platform-cap-task");
+  var platformCapSave = document.getElementById("platform-cap-save");
+  var platformGrantClose = document.getElementById("platform-grant-close");
+  var platformGrantStatus = document.getElementById("platform-grant-status");
+  var platformGrantList = document.getElementById("platform-grant-list");
+
   var pendingOpen = false;
   var canManage = false;
   var busy = false;
   var activeTemplateId = "";
   var renameTemplateId = "";
   var grantTemplateId = "";
+  var platformUsers = [];
+  var platformGrants = [];
 
   function setStatus(text, isError) {
     if (!statusNode) {
@@ -74,6 +89,18 @@
       grantStatus.classList.add("notice-error");
     } else {
       grantStatus.classList.remove("notice-error");
+    }
+  }
+
+  function setPlatformStatus(text, isError) {
+    if (!platformGrantStatus) {
+      return;
+    }
+    platformGrantStatus.textContent = text;
+    if (isError) {
+      platformGrantStatus.classList.add("notice-error");
+    } else {
+      platformGrantStatus.classList.remove("notice-error");
     }
   }
 
@@ -100,6 +127,9 @@
     }
     if (grantAdd) {
       grantAdd.disabled = disabled;
+    }
+    if (platformCapSave) {
+      platformCapSave.disabled = disabled;
     }
     document.querySelectorAll(".template-manage-btn").forEach(function (button) {
       if (!button.dataset.noVersion) {
@@ -473,6 +503,195 @@
     }
   }
 
+  function selectedPlatformUsername() {
+    return platformUserSelect ? platformUserSelect.value : "";
+  }
+
+  function userPlatformCapabilities(username) {
+    return platformGrants
+      .filter(function (grant) {
+        return grant.username === username;
+      })
+      .map(function (grant) {
+        return grant.capability;
+      });
+  }
+
+  function updatePlatformChecks() {
+    var capabilities = userPlatformCapabilities(selectedPlatformUsername());
+    if (platformCapEdit) {
+      platformCapEdit.checked = capabilities.indexOf("edit") !== -1;
+    }
+    if (platformCapTask) {
+      platformCapTask.checked = capabilities.indexOf("task") !== -1;
+    }
+  }
+
+  function capabilityLabel(capability) {
+    return capability === "edit" ? "编辑流程" : "任务操作";
+  }
+
+  function renderPlatformGrants() {
+    if (!platformGrantList) {
+      return;
+    }
+    platformGrantList.replaceChildren();
+    if (!platformGrants.length) {
+      var empty = document.createElement("li");
+      empty.className = "muted";
+      empty.textContent = "暂无平台授权";
+      platformGrantList.appendChild(empty);
+      return;
+    }
+    platformGrants.forEach(function (grant) {
+      var li = document.createElement("li");
+      li.className = "grant-item";
+      var text = document.createElement("span");
+      text.textContent =
+        grant.username + "（" + grant.tenant_id + "）· " + capabilityLabel(grant.capability);
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn grant-revoke-btn";
+      button.textContent = "解除";
+      button.addEventListener("click", function () {
+        revokePlatformCapability(grant.username, grant.capability);
+      });
+      li.appendChild(text);
+      li.appendChild(button);
+      platformGrantList.appendChild(li);
+    });
+  }
+
+  function renderPlatformUsers() {
+    if (!platformUserSelect) {
+      return;
+    }
+    platformUserSelect.replaceChildren();
+    if (!platformUsers.length) {
+      var emptyOption = document.createElement("option");
+      emptyOption.value = "";
+      emptyOption.textContent = "当前没有可授权的其他用户";
+      platformUserSelect.appendChild(emptyOption);
+      if (platformCapSave) {
+        platformCapSave.disabled = true;
+      }
+      return;
+    }
+    platformUsers.forEach(function (user) {
+      var option = document.createElement("option");
+      option.value = user.username;
+      var roles = Array.isArray(user.roles) ? user.roles.join("/") : "";
+      option.textContent = user.username + " · " + user.tenant_id + (roles ? "（" + roles + "）" : "");
+      platformUserSelect.appendChild(option);
+    });
+    if (platformCapSave) {
+      platformCapSave.disabled = false;
+    }
+    updatePlatformChecks();
+  }
+
+  async function loadPlatformData() {
+    var result = await requestJson(cfg.capabilitiesUrl, {
+      method: "GET",
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!result.response || result.response.status !== 200 || !result.data || result.data.ok !== true) {
+      setPlatformStatus("平台授权数据加载失败：" + errorText(result.data, result.response), true);
+      return false;
+    }
+    platformUsers = Array.isArray(result.data.users) ? result.data.users : [];
+    platformGrants = Array.isArray(result.data.grants) ? result.data.grants : [];
+    renderPlatformUsers();
+    renderPlatformGrants();
+    return true;
+  }
+
+  async function openPlatformPanel() {
+    if (!platformPanel) {
+      return;
+    }
+    platformPanel.hidden = false;
+    setPlatformStatus("正在加载用户与平台授权…");
+    var ok = await loadPlatformData();
+    if (ok) {
+      setPlatformStatus("选择目标用户与能力后点击“保存授权”。");
+    }
+  }
+
+  function closePlatformPanel() {
+    if (platformPanel) {
+      platformPanel.hidden = true;
+    }
+    setPlatformStatus("");
+  }
+
+  async function savePlatformCapability() {
+    if (busy || !platformUserSelect) {
+      return;
+    }
+    var username = selectedPlatformUsername();
+    if (!username) {
+      setPlatformStatus("请选择有效的目标用户", true);
+      return;
+    }
+    var capabilities = [];
+    if (platformCapEdit && platformCapEdit.checked) {
+      capabilities.push("edit");
+    }
+    if (platformCapTask && platformCapTask.checked) {
+      capabilities.push("task");
+    }
+    busy = true;
+    setBusyState(true);
+    setPlatformStatus("正在保存平台授权…");
+    var result = await postJson(cfg.capabilityUrl, { username: username, capabilities: capabilities });
+    try {
+      if (result.response && result.response.status === 200 && result.data && result.data.ok === true) {
+        platformGrants = Array.isArray(result.data.grants) ? result.data.grants : [];
+        renderPlatformGrants();
+        updatePlatformChecks();
+        var text = capabilities.length
+          ? capabilities.map(capabilityLabel).join("、")
+          : "无额外能力";
+        setPlatformStatus("已保存 " + username + " 的平台授权：" + text);
+      } else {
+        setPlatformStatus("保存平台授权失败：" + errorText(result.data, result.response), true);
+      }
+    } finally {
+      busy = false;
+      setBusyState(false);
+    }
+  }
+
+  async function revokePlatformCapability(username, capability) {
+    if (busy) {
+      return;
+    }
+    busy = true;
+    setBusyState(true);
+    setPlatformStatus("正在解除平台授权…");
+    var result = await postJson(cfg.capabilityRevokeUrl, { username: username, capability: capability });
+    try {
+      if (result.response && result.response.status === 200 && result.data && result.data.ok === true) {
+        platformGrants = Array.isArray(result.data.grants) ? result.data.grants : [];
+        renderPlatformGrants();
+        updatePlatformChecks();
+        setPlatformStatus(
+          result.data.revoked
+            ? "已解除 " + username + " 的" + capabilityLabel(capability) + "授权"
+            : "平台授权记录不存在或已解除"
+        );
+      } else {
+        setPlatformStatus("解除平台授权失败：" + errorText(result.data, result.response), true);
+      }
+    } finally {
+      busy = false;
+      setBusyState(false);
+    }
+  }
+
   async function runManageAction(action, templateId) {
     if (busy) {
       return;
@@ -573,7 +792,9 @@
             runManageAction("copy", item.id);
           })
         );
+      }
 
+      if (item.can_task) {
         var taskButton = makeActionButton("创建任务", "btn template-manage-btn", null);
         if (!item.version) {
           taskButton.disabled = true;
@@ -631,6 +852,9 @@
     if (createButton) {
       createButton.hidden = !canManage;
     }
+    if (platformOpen) {
+      platformOpen.hidden = data.can_platform_authorize !== true;
+    }
     var templates = Array.isArray(data.templates) ? data.templates : [];
     renderTemplates(templates);
     if (!busy) {
@@ -676,6 +900,18 @@
   }
   if (grantClose) {
     grantClose.addEventListener("click", closeGrantPanel);
+  }
+  if (platformOpen) {
+    platformOpen.addEventListener("click", openPlatformPanel);
+  }
+  if (platformGrantClose) {
+    platformGrantClose.addEventListener("click", closePlatformPanel);
+  }
+  if (platformUserSelect) {
+    platformUserSelect.addEventListener("change", updatePlatformChecks);
+  }
+  if (platformCapSave) {
+    platformCapSave.addEventListener("click", savePlatformCapability);
   }
 
   loadTemplates();

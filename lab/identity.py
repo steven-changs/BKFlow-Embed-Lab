@@ -154,66 +154,77 @@ def resolve_identity(request: HttpRequest) -> Identity:
     return _resolve_pmc_identity(request)
 
 
-def list_tenant_users(identity: Identity) -> list[dict]:
-    """列出当前身份租户内可用的其他用户，供流程授权选择。
+def list_directory_users() -> list[dict]:
+    """返回当前模式下可信名单内的有效用户（含租户与角色）。
 
-    只返回验收名单中有效的同租户用户；不泄露其他租户或名单外用户。
+    只读取验收名单与本地模拟目录；不查询蓝鲸用户目录，不返回邮箱或显示名。
     """
     users: list[dict] = []
 
-    def append_user(username: str, raw_roles: Any) -> None:
-        roles = sorted({role for role in raw_roles if role in VALID_ROLES}) if isinstance(raw_roles, list) else []
-        if username == identity.username or not roles:
+    def append_user(username: Any, tenant_id: Any, raw_roles: Any) -> None:
+        if not isinstance(username, str) or not username.strip():
             return
-        users.append({"username": username, "roles": roles})
+        try:
+            tenant = _validate_tenant(tenant_id)
+        except IdentityError:
+            return
+        roles = sorted({role for role in raw_roles if role in VALID_ROLES}) if isinstance(raw_roles, list) else []
+        if not roles:
+            return
+        users.append({"username": username, "tenant_id": tenant, "roles": roles})
 
-    if identity.is_mock:
-        for key, user in MOCK_DIRECTORY.items():
+    if settings.LAB_MODE == "mock":
+        if not settings.LAB_MOCK_ALLOWED:
+            return []
+        for user in MOCK_DIRECTORY.values():
             username = user.get("username", "")
-            if not user.get("is_active") or user.get("tenant_id") != identity.tenant_id:
+            tenant = user.get("tenant_id", "")
+            if not user.get("is_active") or not tenant:
                 continue
             entry = MOCK_ALLOWLIST.get(username)
-            if not isinstance(entry, dict) or entry.get("tenant_id") != identity.tenant_id:
+            if not isinstance(entry, dict) or entry.get("tenant_id") != tenant:
                 continue
-            append_user(username, entry.get("roles"))
+            append_user(username, tenant, entry.get("roles"))
     else:
         allowlist = getattr(settings, "LAB_USERS", None)
         if isinstance(allowlist, dict):
             for username, entry in allowlist.items():
-                if not isinstance(username, str) or not isinstance(entry, dict):
+                if not isinstance(entry, dict):
                     continue
-                if entry.get("tenant_id") != identity.tenant_id:
-                    continue
-                append_user(username, entry.get("roles"))
+                append_user(username, entry.get("tenant_id"), entry.get("roles"))
 
-    users.sort(key=lambda item: item["username"])
+    users.sort(key=lambda item: (item["tenant_id"], item["username"]))
     return users
+
+
+def list_tenant_users(identity: Identity) -> list[dict]:
+    """列出当前身份租户内可用的其他用户，供流程授权选择。"""
+    return [
+        {"username": user["username"], "roles": user["roles"]}
+        for user in list_directory_users()
+        if user["tenant_id"] == identity.tenant_id and user["username"] != identity.username
+    ]
+
+
+def list_all_tenant_users(identity: Identity) -> list[dict]:
+    """列出所有租户内可用的其他用户，供平台管理员授权选择。"""
+    return [dict(user) for user in list_directory_users() if user["username"] != identity.username]
+
+
+def find_directory_user(username: Any) -> dict | None:
+    """按用户名查找可信名单中的有效用户（含所属租户）。"""
+    if not isinstance(username, str) or not username.strip() or username != username.strip():
+        return None
+    for user in list_directory_users():
+        if user["username"] == username:
+            return user
+    return None
 
 
 def is_tenant_user(identity: Identity, username: str) -> bool:
     """校验目标用户名是否为当前租户的有效用户。"""
-    if not isinstance(username, str) or not username.strip() or username != username.strip():
-        return False
-    if identity.is_mock:
-        for user in MOCK_DIRECTORY.values():
-            if not user.get("is_active") or user.get("username") != username:
-                continue
-            if user.get("tenant_id") != identity.tenant_id:
-                return False
-            entry = MOCK_ALLOWLIST.get(username)
-            if not isinstance(entry, dict) or entry.get("tenant_id") != identity.tenant_id:
-                return False
-            raw_roles = entry.get("roles")
-            return isinstance(raw_roles, list) and any(role in VALID_ROLES for role in raw_roles)
-        return False
-    allowlist = getattr(settings, "LAB_USERS", None)
-    if not isinstance(allowlist, dict):
-        return False
-    entry = allowlist.get(username)
-    if not isinstance(entry, dict) or entry.get("tenant_id") != identity.tenant_id:
-        return False
-    raw_roles = entry.get("roles")
-    return isinstance(raw_roles, list) and any(role in VALID_ROLES for role in raw_roles)
+    target = find_directory_user(username)
+    return bool(target and target["tenant_id"] == identity.tenant_id)
 
 
 def get_user_credential(request: HttpRequest, identity: Identity) -> str:
