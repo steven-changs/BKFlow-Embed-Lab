@@ -8,7 +8,7 @@ STATIC_PREFIXES = ("/static/", "/favicon.ico")
 # 承载同源表单提交的页面需要让浏览器发送真实 Origin；no-referrer 会使 Chrome 将
 # 表单 POST 的 Origin 置为 "null"，导致 Django CSRF 来源校验失败。same-origin
 # 仍不会向跨站泄露 Referer，满足不向 BKFlow 等外部来源泄露页面地址的要求。
-FORM_PAGE_PATHS = frozenset({"/", "/mock/login/", "/mock/login/submit/"})
+FORM_PAGE_PATHS = frozenset({"/", "/template-list/", "/mock/login/", "/mock/login/submit/"})
 
 
 class LabSecurityHeadersMiddleware:

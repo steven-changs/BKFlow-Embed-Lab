@@ -127,6 +127,8 @@ h2 {
   font-size: 14px;
   color: var(--bk-text);
   cursor: pointer;
+  display: block;
+  text-decoration: none;
 }
 
 .nav-item:hover {

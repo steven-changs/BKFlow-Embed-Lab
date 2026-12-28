@@ -28,6 +28,14 @@
   </header>
 
   <div class="layout">
+    <nav class="sidebar" aria-label="功能导航">
+      <a class="nav-item" href="{% url 'lab_index' %}">环境概览</a>
+      <a class="nav-item is-active" href="{% url 'lab_template_list_page' %}">流程列表</a>
+      <a class="nav-item" href="{% url 'lab_index' %}?view=canvas">iframe 画布</a>
+      <a class="nav-item" href="{% url 'lab_index' %}?view=sdk">SDK 接口对照</a>
+      <a class="nav-item" href="{% url 'lab_index' %}?view=policy">权限验证</a>
+      <a class="nav-item" href="{% url 'lab_index' %}?view=report">验收记录</a>
+    </nav>
     <main class="main">
       <div class="panel-head">
         <h1>流程列表</h1>

@@ -915,6 +915,11 @@
     bindEvents();
     var ok = await loadIdentityAndScenarios();
     if (ok) {
+      var params = new URLSearchParams(window.location.search);
+      var initialView = params.get("view");
+      if (initialView && byId("view-" + initialView)) {
+        switchView(initialView);
+      }
       await loadReport();
     }
   }

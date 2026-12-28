@@ -30,7 +30,6 @@
       <span class="chip" id="tenant-chip">租户：{{ identity_tenant }}</span>
       <span class="chip" id="user-chip">用户：{{ identity_name }}</span>
       <span class="chip chip-warn" id="mock-chip" {% if not is_mock %}hidden{% endif %}>本地模拟模式</span>
-      <a class="link" href="{% url 'lab_template_list_page' %}">流程列表</a>
       <a class="link" id="switch-account-link" href="{{ switch_account_url }}">切换账号</a>
       <a class="link" id="logout-link" href="{{ logout_url }}">退出登录</a>
     </div>
@@ -39,6 +38,7 @@
   <div class="layout">
     <nav class="sidebar" aria-label="功能导航">
       <button type="button" class="nav-item is-active" data-view="overview">环境概览</button>
+      <a class="nav-item" href="{% url 'lab_template_list_page' %}">流程列表</a>
       <button type="button" class="nav-item" data-view="canvas">iframe 画布</button>
       <button type="button" class="nav-item" data-view="sdk">SDK 接口对照</button>
       <button type="button" class="nav-item" data-view="policy">权限验证</button>

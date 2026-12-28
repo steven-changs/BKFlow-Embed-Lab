@@ -1585,3 +1585,36 @@ class LoginSwitchAccountTests(LabTestMixin, TestCase):
         self.assertEqual(cookie["domain"], ".bk-pmc.bktencent.com")
         self.assertEqual(cookie["max-age"], 0)
         self.assertEqual(cookie.value, "")
+
+
+class TemplateListNavigationAndCsrfTests(LabTestMixin, TestCase):
+    """流程列表左侧导航位置与表单 CSRF 来源策略。"""
+
+    def test_template_list_is_in_left_nav_above_canvas(self) -> None:
+        """流程列表应在左侧导航且位于 iframe 画布上方。"""
+        client = self.login(Client(), "canway_alice")
+        index_body = client.get("/").content.decode("utf-8")
+        self.assertLess(index_body.index("流程列表"), index_body.index("iframe 画布"))
+        page_body = client.get("/template-list/").content.decode("utf-8")
+        self.assertIn('class="nav-item is-active"', page_body)
+        self.assertLess(page_body.index("流程列表"), page_body.index("iframe 画布"))
+
+    def test_template_list_page_same_origin_referrer_and_csrf_submit(self) -> None:
+        """列表页应使用 same-origin Referrer 策略，表单 CSRF 提交可成功。"""
+        client = Client(enforce_csrf_checks=True)
+        client.get("/mock/login/")
+        csrf = client.cookies["csrftoken"].value
+        login_resp = client.post(
+            "/mock/login/submit/",
+            {"mock_user": "canway_alice", "csrfmiddlewaretoken": csrf},
+        )
+        self.assertEqual(login_resp.status_code, 302)
+        page = client.get("/template-list/")
+        self.assertEqual(page["Referrer-Policy"], "same-origin")
+        csrf = client.cookies["csrftoken"].value
+        resp = client.post(
+            "/api/template-list/open/",
+            {"template_id": "911", "csrfmiddlewaretoken": csrf},
+            HTTP_ORIGIN="http://testserver",
+        )
+        self.assertEqual(resp.status_code, 303)
