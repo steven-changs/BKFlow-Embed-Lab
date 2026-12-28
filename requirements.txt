@@ -4,3 +4,4 @@ blueapps==4.16rc6
 requests==2.33.0
 whitenoise==6.8.2
 gunicorn==23.0.0
+PyMySQL==1.1.1

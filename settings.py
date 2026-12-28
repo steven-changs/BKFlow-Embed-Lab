@@ -2,6 +2,10 @@
 
 import os
 
+import pymysql
+
+pymysql.install_as_MySQLdb()
+
 # 平台部署时由 BKPAAS_ENVIRONMENT 指定；本地未设置时默认为 dev。
 ENVIRONMENT = os.getenv("BKPAAS_ENVIRONMENT", "dev")
 DJANGO_CONF_MODULE = f"config.{ENVIRONMENT}"
