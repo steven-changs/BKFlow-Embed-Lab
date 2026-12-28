@@ -81,9 +81,9 @@ DEFAULT_MESSAGES = {
     "grant_invalid": "已申请的 Token 与当前身份或场景不一致，请重新申请",
     "mock_mode_forbidden": "平台环境禁止使用本地模拟模式",
     "mode_invalid": "运行模式配置无效",
-    "provision_disabled": "资源准备功能尚未开启",
-    "provision_not_allowed": "当前身份无权使用资源准备功能",
-    "provision_source_unavailable": "公共模板场景未配置，无法准备资源",
+    "provision_disabled": "流程创建/复制/任务操作尚未开启",
+    "provision_not_allowed": "当前身份无权创建/复制流程或创建任务",
+    "template_not_published": "该流程没有正式发布版本，不能创建任务",
     "gateway_resource_invalid": "网关返回的资源编号无效",
     "gateway_tenant_mismatch": "网关返回的资源租户与当前身份不一致",
     "gateway_malformed": "BKFlow 网关返回数据格式异常",
@@ -171,7 +171,7 @@ def _require_method(request: HttpRequest, allowed: tuple[str, ...]) -> HttpRespo
 
 
 def _parse_empty_json_body(request: HttpRequest) -> None:
-    """资源准备接口不接受前端传入资源、租户、模板树或地址，只允许空对象。"""
+    """流程列表操作接口不接受前端传入资源、租户、模板树或地址，只允许空对象。"""
     content_type = (request.content_type or "").lower()
     if "application/json" in content_type:
         raw_body = (request.body or b"").decode("utf-8").strip()
@@ -511,7 +511,15 @@ def api_template_list(request: HttpRequest) -> HttpResponse:
         logger.warning("template_list_failed category=%s tenant=%s trace=%s", exc.category, identity.tenant_id, trace_id)
         return _json(_error_payload(exc.category, trace_id), exc.status)
     logger.info("template_list_ok tenant=%s count=%s trace=%s", identity.tenant_id, len(templates), trace_id)
-    return _json({"ok": True, "trace_id": trace_id, "space_id": config.space_id, "templates": templates})
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "space_id": config.space_id,
+            "can_manage": _provision_allowed(identity),
+            "templates": templates,
+        }
+    )
 
 
 def _parse_template_open_body(request: HttpRequest) -> str:
@@ -1107,8 +1115,8 @@ def api_sdk_check(request: HttpRequest) -> HttpResponse:
     )
 
 
-def _api_provision(request: HttpRequest, action: str) -> HttpResponse:
-    """固定资源准备动作：只读公共模板 S，按当前身份复制模板或创建任务。"""
+def _api_template_manage(request: HttpRequest, action: str) -> HttpResponse:
+    """流程列表页的创建/复制流程与创建任务操作；目标必须在当前租户可见范围内。"""
     method_error = _require_method(request, ("POST",))
     if method_error:
         return method_error
@@ -1121,89 +1129,70 @@ def _api_provision(request: HttpRequest, action: str) -> HttpResponse:
         return _json(_error_payload("provision_disabled", trace_id), 403)
     if not _provision_allowed(identity):
         return _json(_error_payload("provision_not_allowed", trace_id), 403)
-
-    summary = _identity_summary(identity)
     try:
-        _parse_empty_json_body(request)
+        if action == "create":
+            _parse_empty_json_body(request)
+            template_id = ""
+        else:
+            template_id = _parse_template_open_body(request)
     except RequestError as exc:
         return _json(_error_payload(exc.category, trace_id), exc.status)
-    try:
-        source = policy.authorize(identity, "shared_view")
-        if source.kind != "template_view":
-            raise policy.PolicyError("provision_source_unavailable", 503)
-    except policy.PolicyError as exc:
-        category = (
-            "provision_source_unavailable"
-            if exc.category in ("scenario_unknown", "scenarios_not_configured")
-            else exc.category
-        )
-        append_report(
-            request,
-            scenario="shared_view",
-            entry="provision",
-            identity_summary=summary,
-            result="denied",
-            category=category,
-            trace_id=trace_id,
-        )
-        return _json(_error_payload(category, trace_id), exc.status)
 
     try:
+        config = policy.load_config()
         credential = get_user_credential(request, identity)
         gateway = get_gateway()
-        if action == "template_copy":
+        if action in ("copy", "task"):
+            visible_templates = gateway.list_templates(
+                space_id=config.space_id,
+                tenant_id=identity.tenant_id,
+                user_token=credential,
+            )
+            target = next((item for item in visible_templates if item.get("id") == template_id), None)
+            if target is None:
+                return _json(_error_payload("template_not_visible", trace_id), 403)
+            if action == "task" and not target.get("version"):
+                return _json(_error_payload("template_not_published", trace_id), 409)
+        if action == "create":
+            created = gateway.create_template(
+                space_id=config.space_id,
+                name=_provision_name("lab-new", identity.tenant_id),
+                username=identity.username,
+                tenant_id=identity.tenant_id,
+                user_token=credential,
+            )
+        elif action == "copy":
             created = gateway.copy_template(
-                space_id=source.space_id,
-                source_template_id=source.resource_id,
-                name=_provision_name("lab-private", identity.tenant_id),
+                space_id=config.space_id,
+                source_template_id=template_id,
+                name=_provision_name("lab-copy", identity.tenant_id),
                 username=identity.username,
                 tenant_id=identity.tenant_id,
                 user_token=credential,
             )
         else:
             created = gateway.create_task(
-                space_id=source.space_id,
-                template_id=source.resource_id,
+                space_id=config.space_id,
+                template_id=template_id,
                 name=_provision_name("lab-task", identity.tenant_id),
                 username=identity.username,
                 tenant_id=identity.tenant_id,
                 user_token=credential,
             )
+    except policy.PolicyError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
     except IdentityError as exc:
-        append_report(
-            request,
-            scenario=action,
-            entry="provision",
-            identity_summary=summary,
-            result="denied",
-            category=exc.category,
-            trace_id=trace_id,
-        )
         return _json(_error_payload(exc.category, trace_id), exc.status)
     except GatewayError as exc:
-        append_report(
-            request,
-            scenario=action,
-            entry="provision",
-            identity_summary=summary,
-            result="error",
-            category=exc.category,
-            http_status=exc.http_status,
-            trace_id=trace_id,
+        logger.warning(
+            "template_manage_failed action=%s category=%s tenant=%s trace=%s",
+            action,
+            exc.category,
+            identity.tenant_id,
+            trace_id,
         )
         return _json(_error_payload(exc.category, trace_id), exc.status)
-
-    append_report(
-        request,
-        scenario=action,
-        entry="provision",
-        identity_summary=summary,
-        result="ok",
-        http_status=200,
-        trace_id=trace_id,
-        detail=f"已创建 {created.resource_type} {created.resource_id}",
-    )
-    logger.info("provision_ok action=%s tenant=%s trace=%s", action, identity.tenant_id, trace_id)
+    logger.info("template_manage_ok action=%s tenant=%s trace=%s", action, identity.tenant_id, trace_id)
     return _json(
         {
             "ok": True,
@@ -1219,14 +1208,19 @@ def _api_provision(request: HttpRequest, action: str) -> HttpResponse:
     )
 
 
-def api_provision_template_copy(request: HttpRequest) -> HttpResponse:
-    """通过 BKFlow create_template 接口复制公共模板为本租户私有副本。"""
-    return _api_provision(request, "template_copy")
+def api_template_list_create(request: HttpRequest) -> HttpResponse:
+    """在当前租户下创建一个新流程。"""
+    return _api_template_manage(request, "create")
 
 
-def api_provision_task(request: HttpRequest) -> HttpResponse:
-    """通过 BKFlow create_task 接口从公共模板创建本租户任务（不启动）。"""
-    return _api_provision(request, "task")
+def api_template_list_copy(request: HttpRequest) -> HttpResponse:
+    """复制当前租户可见流程为本租户副本。"""
+    return _api_template_manage(request, "copy")
+
+
+def api_template_list_task(request: HttpRequest) -> HttpResponse:
+    """从当前租户可见且已发布流程创建本租户任务（不启动）。"""
+    return _api_template_manage(request, "task")
 
 
 def api_report(request: HttpRequest) -> HttpResponse:

@@ -11,7 +11,10 @@
      data-mode="{{ mode }}"
      data-mock="{{ is_mock|yesno:'true,false' }}"
      data-list-url="{% url 'lab_api_template_list' %}"
-     data-open-url="{% url 'lab_api_template_list_open' %}">
+     data-open-url="{% url 'lab_api_template_list_open' %}"
+     data-create-url="{% url 'lab_api_template_list_create' %}"
+     data-copy-url="{% url 'lab_api_template_list_copy' %}"
+     data-task-url="{% url 'lab_api_template_list_task' %}">
   <header class="topbar">
     <div class="brand">
       <span class="brand-main">BKFlow 画布验收台 · 流程列表</span>
@@ -44,9 +47,11 @@
       <div class="toolbar">
         <div class="toolbar-actions">
           <button type="button" class="btn" id="template-list-refresh">刷新列表</button>
+          <button type="button" class="btn btn-primary" id="template-create" hidden>创建流程</button>
         </div>
       </div>
       <div class="status-line" id="template-list-status">正在加载流程列表…</div>
+      <div class="template-action-result" id="template-action-result" hidden></div>
       <div class="table-wrap">
         <table class="data-table">
           <thead>

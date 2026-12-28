@@ -18,12 +18,13 @@ urlpatterns = [
     path("api/scenarios/", views.api_scenarios, name="lab_api_scenarios"),
     path("api/template-list/", views.api_template_list, name="lab_api_template_list"),
     path("api/template-list/open/", views.api_template_list_open, name="lab_api_template_list_open"),
+    path("api/template-list/create/", views.api_template_list_create, name="lab_api_template_list_create"),
+    path("api/template-list/copy/", views.api_template_list_copy, name="lab_api_template_list_copy"),
+    path("api/template-list/task/", views.api_template_list_task, name="lab_api_template_list_task"),
     path("api/embed-ticket/", views.api_embed_ticket, name="lab_api_embed_ticket"),
     path("api/token/apply/", views.api_token_apply, name="lab_api_token_apply"),
     path("api/embed-launch/", views.api_embed_launch, name="lab_api_embed_launch"),
     path("api/sdk-check/", views.api_sdk_check, name="lab_api_sdk_check"),
-    path("api/provision/template-copy/", views.api_provision_template_copy, name="lab_api_provision_template_copy"),
-    path("api/provision/task/", views.api_provision_task, name="lab_api_provision_task"),
     path("api/report/", views.api_report, name="lab_api_report"),
 ]
 

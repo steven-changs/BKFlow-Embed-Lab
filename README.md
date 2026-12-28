@@ -107,6 +107,12 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 | `/api/token/apply/` | POST | CSRF 保护；只接受 `scenario`；显式申请 Token，仅返回脱敏元数据（资源/权限/有效期/隐藏提示/追踪号），原始票据保存在服务端会话 |
 | `/api/embed-launch/` | POST | CSRF 保护；使用已申请的 Token 返回 **303** 到固定 BKFlow 路由，不会自动重新申请；未申请/过期/身份或场景不匹配分别拒绝（`token_not_applied`/`token_expired`/`grant_invalid`） |
 | `/api/embed-ticket/` | POST | 兼容入口：一次完成授权、申请并 303 跳转（本地脚本与回归测试使用） |
+| `/template-list/` | GET | 流程列表页面：展示当前租户可见流程，支持创建流程、复制流程、创建任务（受 `LAB_ENABLE_PROVISION` 控制）与加载画布 |
+| `/api/template-list/` | GET | 调用网关 `get_template_list` 返回当前租户可见流程与 `can_manage` |
+| `/api/template-list/open/` | POST | CSRF 保护；仅接受 `template_id`，申请 VIEW 票据并 303 加载固定画布 |
+| `/api/template-list/create/` | POST | CSRF 保护；仅接受空对象 `{}`，创建本租户新流程 |
+| `/api/template-list/copy/` | POST | CSRF 保护；仅接受 `template_id`，复制当前租户可见流程 |
+| `/api/template-list/task/` | POST | CSRF 保护；仅接受 `template_id`，从当前租户可见且已发布流程创建任务（不启动） |
 | `/api/sdk-check/` | POST | CSRF 保护；只接受 `scenario`；独立签发并调用 SDK 只读接口，返回脱敏核对字段 |
 | `/api/report/` | GET/POST | 导出当前会话脱敏记录 / 更新人工确认结论（`passed`/`failed`/`blocked`/`skipped`/`pending`） |
 | `/logout/` | GET | 清理本应用会话（不回退、不删除 BKFlow Cookie） |
@@ -142,6 +148,9 @@ SDK 对照只返回：是否成功、资源类型/编号、资源 ID 匹配、�
 | `LAB_SCENARIOS` | 场景白名单 JSON，见 `docs/test-data-setup.md` |
 | `LAB_USERS` | 测试名单 JSON：真实用户名 → 可信租户与角色，见 `docs/test-data-setup.md` |
 | `LAB_ENABLE_EDIT` / `LAB_ENABLE_TASK` / `LAB_ENABLE_OPERATE` | PMC 初始均为 `false`，按需逐批开放 |
+| `LAB_ENABLE_TEMPLATE_LIST` | 流程列表页面开关，默认开启 |
+| `LAB_ENABLE_PROVISION` | 流程列表操作开关（创建/复制流程、创建任务），默认关闭 |
+| `LAB_PROVISION_TENANTS` / `LAB_PROVISION_ROLES` | 允许在流程列表执行操作的租户与验收台角色 |
 | `LAB_FRAME_SRC_ORIGINS` | 额外允许的 frame 来源（逗号分隔，选填） |
 | `LAB_CSRF_TRUSTED_ORIGINS` | 跨域访问时的受信来源（选填） |
 | `LAB_GATEWAY_TIMEOUT` | 网关超时秒数，默认 10 |
@@ -194,7 +203,7 @@ Git 上传、流水线打包与部署流程分析见 `docs/ci-packaging.md`（�
 
 ## 7. 设计边界与已知限制
 
-- 首版仅做本人授权、公共流程只读、私有副本查看、任务只读查看与 SDK 对照；不包含 `operate_task`、任务执行、模板调试/复制/删除等写操作。
+- 首版仅做本人授权、公共流程只读、私有副本查看、任务只读查看与 SDK 对照；不包含 `operate_task`、任务执行、模板调试/删除等写操作。流程列表中的创建/复制流程与创建任务仅在 `LAB_ENABLE_PROVISION=true` 时开放，并受租户与角色白名单限制。
 - 首版不使用 `launch_id` 一次性入口，不读取 iframe 内部状态、不依赖跨域 DOM 或 `postMessage`；iframe `load` 只标记“已导航，待人工核对”。
 - 本地模拟画布仅用于离线页面/交互验证，**不能**作为 PMC 画布验收证据；真实验收必须连接 PMC 的真实 BKFlow 页面。
 - 真实 PMC 的用户登录态复用依赖 BlueApps `bk_token` 中间件与 Cookie 中的 `bk_token`；平台是否以该方式注入用户凭据、以及 BKFlow 站点是否允许本 SaaS 来源嵌入，需在 PMC 实测中核实（见阻塞清单）。

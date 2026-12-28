@@ -4,7 +4,7 @@
 
 - 已按 `docs/platform-manual-actions.md` 完成蓝鲸 SaaS 应用注册、独立私有仓库关联、构建流水线与测试环境模块配置；
 - 应用具备全租户资格，平台已注入 `BKPAAS_APP_ID`、`BKPAAS_APP_SECRET`、`BKPAAS_ENVIRONMENT`、`BKPAAS_SUB_PATH`、`BKPAAS_URL`；
-- BKFlow 网关已为 `bkflow-embed-lab` 授予 `apply_token`、`sdk_fetch_template`、`sdk_get_task_detail`；
+- BKFlow 网关已为 `bkflow-embed-lab` 授予 `apply_token`、`sdk_fetch_template`、`sdk_get_task_detail`，以及流程列表所需的 `get_template_list`（启用创建/复制流程、创建任务时还需 `create_template`、`create_task`）；
 - 已准备独立 global 测试空间 G、模板 S/D、可选私有副本 C/Z、任务 TC/TZ，并核对真实资源 ID；
 - 已确认 SaaS 测试环境 HTTPS 地址与子路径、BKFlow 站点根地址、网关根地址。
 
@@ -33,6 +33,7 @@ LAB_LOG_LEVEL=INFO
 说明：
 
 - `BKFLOW_SITE_URL`、`BKFLOW_GATEWAY_BASE` 必须 HTTPS、不含用户信息/查询串/片段；站点地址保留部署前缀与结尾斜杠。
+- `LAB_ENABLE_PROVISION=true` 时流程列表开放“创建流程 / 复制流程 / 创建任务”，默认关闭且仅允许 `LAB_PROVISION_TENANTS` 中角色的用户操作。
 - `BKPAAS_APP_ID`/`BKPAAS_APP_SECRET` 是**新 SaaS 自己的应用身份**，禁止复用 `bk_sops` 或旧应用密钥。
 - `LAB_CSRF_TRUSTED_ORIGINS` 仅当存在跨域访问来源时填写 `https://<实际域名>`。
 - 需要 MySQL 附加资源承载 BlueApps 登录用户、会话与缓存表。若平台未自动创建，`app_desc.yaml` 的 `addons.mysql` 已声明；实际资源名称/配额以平台创建向导为准。

@@ -1185,117 +1185,142 @@ class AdditionalLocalBoundaryTests(LabTestMixin, TestCase):
         self.assertNotIn("Location", resp)
 
 
-class ProvisioningTests(LabTestMixin, TestCase):
-    """资源准备：默认关闭、角色/租户限制、固定源资源与最小响应。"""
+class TemplateManageTests(LabTestMixin, TestCase):
+    """流程列表页创建/复制流程与创建任务操作。"""
 
-    def post_copy(self, client: Client, payload: dict | None = None):
+    def post_json(self, client: Client, path: str, payload: dict | None = None):
         return client.post(
-            "/api/provision/template-copy/",
+            path,
             payload if payload is not None else {},
             content_type="application/json",
         )
 
-    def post_task(self, client: Client, payload: dict | None = None):
-        return client.post(
-            "/api/provision/task/",
-            payload if payload is not None else {},
-            content_type="application/json",
-        )
-
-    def test_provision_disabled_by_default(self) -> None:
-        """未开启资源准备开关时拒绝且不调用网关。"""
+    def test_manage_disabled_by_default(self) -> None:
+        """未开启流程操作开关时拒绝且不调用网关。"""
         client = self.login(Client(), "canway_editor")
-        resp = self.post_copy(client)
+        resp = self.post_json(client, "/api/template-list/create/")
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(resp.json()["category"], "provision_disabled")
         self.assertEqual(self.gateway().calls, [])
 
     @override_settings(LAB_ENABLE_PROVISION=True)
     def test_viewer_and_system_denied(self) -> None:
-        """只读用户和不在准备租户中的 system 管理员均不能准备资源。"""
+        """只读用户和不在操作租户名单中的 system 管理员均不能执行流程操作。"""
         viewer = self.login(Client(), "canway_alice")
-        resp = self.post_copy(viewer)
+        resp = self.post_json(viewer, "/api/template-list/create/")
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(resp.json()["category"], "provision_not_allowed")
         system = self.login(Client(), "system_admin")
-        resp = self.post_copy(system)
+        resp = self.post_json(system, "/api/template-list/create/")
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(resp.json()["category"], "provision_not_allowed")
         self.assertEqual(self.gateway().calls, [])
 
     @override_settings(LAB_ENABLE_PROVISION=True)
-    def test_editor_copies_shared_template_for_own_tenant(self) -> None:
-        """编辑角色复制公共模板时仅使用自身租户与固定源模板。"""
+    def test_editor_creates_and_copies_template_for_own_tenant(self) -> None:
+        """编辑角色可创建新流程并复制当前租户可见流程。"""
         client = self.login(Client(), "canway_editor")
-        resp = self.post_copy(client)
-        self.assertEqual(resp.status_code, 200)
-        data = resp.json()
-        self.assertTrue(data["ok"])
-        created = data["created"]
-        self.assertEqual(created["resource_type"], "TEMPLATE")
-        self.assertEqual(created["resource_id"], "911")
-        self.assertEqual(created["space_id"], "900")
-        self.assertEqual(created["tenant"], "canway")
-        self.assertTrue(created["name"].startswith("lab-private-canway-"))
+        created = self.post_json(client, "/api/template-list/create/")
+        self.assertEqual(created.status_code, 200)
+        created_data = created.json()
+        self.assertTrue(created_data["ok"])
+        self.assertEqual(created_data["created"]["resource_type"], "TEMPLATE")
+        self.assertEqual(created_data["created"]["resource_id"], "912")
+        self.assertEqual(created_data["created"]["tenant"], "canway")
+        self.assertTrue(created_data["created"]["name"].startswith("lab-new-canway-"))
         calls = self.gateway().calls
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["method"], "template_copy")
-        self.assertEqual(calls[0]["source_template_id"], "901")
+        self.assertEqual([call["method"] for call in calls], ["create_template"])
         self.assertEqual(calls[0]["tenant_id"], "canway")
         self.assertEqual(calls[0]["username"], "canway_editor")
-        self.assertEqual(client.get("/api/report/").json()["items"][-1]["entry"], "provision")
+
+        copied = self.post_json(client, "/api/template-list/copy/", {"template_id": "911"})
+        self.assertEqual(copied.status_code, 200)
+        copied_data = copied.json()["created"]
+        self.assertEqual(copied_data["resource_id"], "913")
+        self.assertTrue(copied_data["name"].startswith("lab-copy-canway-"))
+        calls = self.gateway().calls
+        self.assertEqual([call["method"] for call in calls], ["create_template", "template_list", "template_copy"])
+        self.assertEqual(calls[1]["tenant_id"], "canway")
+        self.assertEqual(calls[2]["source_template_id"], "911")
+        self.assertEqual(calls[2]["tenant_id"], "canway")
 
     @override_settings(LAB_ENABLE_PROVISION=True)
-    def test_editor_creates_task_from_shared_template(self) -> None:
-        """编辑角色创建任务时使用固定公共模板且不启动任务。"""
+    def test_editor_creates_task_from_visible_published_template(self) -> None:
+        """编辑角色可从当前租户可见且已发布的模板创建任务。"""
         client = self.login(Client(), "canway_editor")
-        resp = self.post_task(client)
+        resp = self.post_json(client, "/api/template-list/task/", {"template_id": "911"})
         self.assertEqual(resp.status_code, 200)
         created = resp.json()["created"]
         self.assertEqual(created["resource_type"], "TASK")
         self.assertEqual(created["resource_id"], "951")
         self.assertEqual(created["tenant"], "canway")
         calls = self.gateway().calls
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["method"], "create_task")
-        self.assertEqual(calls[0]["template_id"], "901")
-        self.assertEqual(calls[0]["tenant_id"], "canway")
+        self.assertEqual([call["method"] for call in calls], ["template_list", "create_task"])
+        self.assertEqual(calls[1]["template_id"], "911")
+        self.assertEqual(calls[1]["tenant_id"], "canway")
+
+    @override_settings(LAB_ENABLE_PROVISION=True, LAB_PROVISION_TENANTS=["canway", "zhongjin", "system"])
+    def test_task_rejects_unpublished_template(self) -> None:
+        """仅草稿/无正式版本的流程不能创建任务且不调用 create_task。"""
+        client = self.login(Client(), "system_admin")
+        resp = self.post_json(client, "/api/template-list/task/", {"template_id": "902"})
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.json()["category"], "template_not_published")
+        self.assertEqual([call["method"] for call in self.gateway().calls], ["template_list"])
 
     @override_settings(LAB_ENABLE_PROVISION=True)
-    def test_provision_rejects_untrusted_parameters(self) -> None:
-        """资源准备接口拒绝模板 ID、租户或任务名等前端参数。"""
+    def test_copy_rejects_template_outside_tenant_visibility(self) -> None:
+        """复制接口拒绝当前租户列表外的模板，不调用复制接口。"""
         client = self.login(Client(), "canway_editor")
-        resp = self.post_copy(client, {"source_template_id": "999", "tenant": "zhongjin", "url": "https://evil/"})
+        resp = self.post_json(client, "/api/template-list/copy/", {"template_id": "921"})
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["category"], "template_not_visible")
+        self.assertEqual([call["method"] for call in self.gateway().calls], ["template_list"])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_manage_rejects_untrusted_parameters(self) -> None:
+        """流程操作接口拒绝租户、URL、模板树等额外参数与非法模板编号。"""
+        client = self.login(Client(), "canway_editor")
+        resp = self.post_json(client, "/api/template-list/create/", {"tenant": "zhongjin", "name": "x"})
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json()["category"], "unexpected_parameter")
+        resp = self.post_json(
+            client,
+            "/api/template-list/copy/",
+            {"template_id": "911", "tenant": "zhongjin", "url": "https://evil.example.com/"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["category"], "unexpected_parameter")
+        invalid = self.post_json(client, "/api/template-list/copy/", {"template_id": "abc"})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.json()["category"], "template_id_invalid")
         self.assertEqual(self.gateway().calls, [])
 
     @override_settings(LAB_ENABLE_PROVISION=True)
-    def test_provision_gateway_failure_is_sanitized(self) -> None:
-        """网关准备失败时只返回脱敏分类并记录 provision 错误事件。"""
+    def test_manage_gateway_failure_is_sanitized(self) -> None:
+        """网关流程操作失败只返回脱敏分类，不泄露用户或原始错误。"""
         client = self.login(Client(), "canway_editor")
         self.gateway().set_failure("result_false", "provision")
-        resp = self.post_copy(client)
+        resp = self.post_json(client, "/api/template-list/create/")
         self.assertEqual(resp.status_code, 502)
         data = resp.json()
         self.assertFalse(data["ok"])
         self.assertEqual(data["category"], "provision_business")
         self.assertNotIn("canway_editor", resp.content.decode("utf-8"))
-        items = client.get("/api/report/").json()["items"]
-        self.assertEqual(items[-1]["entry"], "provision")
-        self.assertEqual(items[-1]["result"], "error")
 
     @override_settings(LAB_ENABLE_PROVISION=True)
-    def test_me_reports_provision_feature_allowed(self) -> None:
-        """api/me 仅对满足租户与角色条件的身份开放资源准备入口。"""
+    def test_me_and_list_report_manage_capability(self) -> None:
+        """api/me 与流程列表接口对满足租户与角色条件的身份开放流程操作能力。"""
         editor = self.login(Client(), "canway_editor")
         self.assertTrue(editor.get("/api/me/").json()["features"]["provision"])
+        self.assertTrue(editor.get("/api/template-list/").json()["can_manage"])
         viewer = self.login(Client(), "canway_alice")
         self.assertFalse(viewer.get("/api/me/").json()["features"]["provision"])
+        self.assertFalse(viewer.get("/api/template-list/").json()["can_manage"])
 
 
-class ProvisionGatewayAdapterTests(LabTestMixin, TestCase):
-    """真实网关资源准备请求路径、请求体与响应校验。"""
+class TemplateManageGatewayAdapterTests(LabTestMixin, TestCase):
+    """真实网关流程操作请求路径、请求体与响应校验。"""
 
     def _gateway(self):
         from lab.gateway import RealGateway
@@ -1305,6 +1330,37 @@ class ProvisionGatewayAdapterTests(LabTestMixin, TestCase):
             app_secret="dummy-secret",
             base_url="https://bkapi.example.com/api/bkflow-eng-svc/prod/",
             timeout=5,
+        )
+
+    def test_create_template_request_shape_and_response_validation(self) -> None:
+        """创建流程应调用 create_template 固定路径，不携带任意流程树。"""
+        from unittest.mock import MagicMock
+
+        gw = self._gateway()
+        fake_session = MagicMock()
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "result": True,
+                "code": 0,
+                "data": {"id": 56, "space_id": 14, "name": "lab-new-canway-1", "creator": "alice", "tenant_id": "canway"},
+            },
+        )
+        gw._session = fake_session
+        created = gw.create_template(
+            space_id="14",
+            name="lab-new-canway-1",
+            username="alice",
+            tenant_id="canway",
+            user_token="user-bk-token",
+        )
+        self.assertEqual(created.resource_id, "56")
+        args, kwargs = fake_session.request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(args[1], "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/14/create_template/")
+        self.assertEqual(
+            kwargs["json"],
+            {"name": "lab-new-canway-1", "auto_release": True, "creator": "alice"},
         )
 
     def test_copy_template_request_shape_and_response_validation(self) -> None:

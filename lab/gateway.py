@@ -465,6 +465,36 @@ class RealGateway:
             permission_type=scenario.permission_type,
         )
 
+    def create_template(
+        self,
+        *,
+        space_id: str,
+        name: str,
+        username: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        """以当前用户身份创建本租户流程（自动发布 1.0.0）。"""
+        body = {
+            "name": name,
+            "auto_release": True,
+            "creator": username,
+        }
+        _, payload = self._request(
+            "POST",
+            f"space/{space_id}/create_template/",
+            tenant_id=tenant_id,
+            user_token=user_token,
+            body=body,
+        )
+        return parse_created_resource(
+            payload,
+            resource_type="TEMPLATE",
+            space_id=space_id,
+            tenant_id=tenant_id,
+            username=username,
+        )
+
     def copy_template(
         self,
         *,
@@ -715,6 +745,35 @@ class MockGateway:
             permission_type=scenario.permission_type,
         )
 
+    def create_template(
+        self,
+        *,
+        space_id: str,
+        name: str,
+        username: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        self.calls.append(
+            {
+                "method": "create_template",
+                "space_id": str(space_id),
+                "tenant_id": tenant_id,
+                "username": username,
+            }
+        )
+        mode = self._active_failure("provision")
+        if mode:
+            self._raise_failure(mode, "provision")
+        resource_id = {"canway": "912", "zhongjin": "922"}.get(tenant_id, "932")
+        return ProvisionResult(
+            resource_type="TEMPLATE",
+            resource_id=resource_id,
+            space_id=str(space_id),
+            name=name,
+            tenant_id=tenant_id,
+        )
+
     def copy_template(
         self,
         *,
@@ -737,7 +796,7 @@ class MockGateway:
         mode = self._active_failure("provision")
         if mode:
             self._raise_failure(mode, "provision")
-        resource_id = {"canway": "911", "zhongjin": "921"}.get(tenant_id, "931")
+        resource_id = {"canway": "913", "zhongjin": "923"}.get(tenant_id, "933")
         return ProvisionResult(
             resource_type="TEMPLATE",
             resource_id=resource_id,

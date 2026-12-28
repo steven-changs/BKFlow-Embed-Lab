@@ -40,7 +40,7 @@ modules:
             description: BKFlow 网关根地址（含结尾斜杠，部署前再次核对）
           - name: LAB_SPACE_ID
             value: ""
-            description: 独立 global 测试空间 ID（资源准备后按实际值填写）
+            description: 独立 global 测试空间 ID（初始化测试空间后按实际值填写）
           - name: LAB_SCENARIOS
             value: ""
             description: 场景配置 JSON（按实际模板/任务编号填写，见 docs/test-data-setup.md）
@@ -61,13 +61,13 @@ modules:
             description: 流程列表页面开关（调用网关 get_template_list 并支持申请 Token 加载 iframe）
           - name: LAB_ENABLE_PROVISION
             value: "false"
-            description: 资源准备开关（通过固定 API 复制本租户模板/创建任务），默认关闭
+            description: 流程列表操作开关（创建/复制流程、创建任务），默认关闭
           - name: LAB_PROVISION_TENANTS
             value: "canway,zhongjin"
-            description: 允许使用资源准备的租户（逗号分隔）
+            description: 允许在流程列表执行操作（创建/复制流程、创建任务）的租户（逗号分隔）
           - name: LAB_PROVISION_ROLES
             value: "editor,space_admin"
-            description: 允许使用资源准备的验收台角色（逗号分隔）
+            description: 允许在流程列表执行操作的验收台角色（逗号分隔）
           - name: LAB_CSRF_TRUSTED_ORIGINS
             value: https://apps.bk-pmc.bktencent.com
             description: 应用实际 HTTPS 访问来源，用于平台代理下同源表单 CSRF 校验

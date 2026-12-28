@@ -20,22 +20,22 @@
 3. 用户态调用使用当前已认证用户，不改成应用态代申请（`apply_token_by_app` 首版不申请）；
 4. 网关/接入日志不记录 `X-Bkapi-Authorization`、`bk_token`、`BKFLOW-TOKEN` 请求头，不记录含 `token=` 的查询串。
 
-## 1.1 资源准备（可选，仅 `LAB_ENABLE_PROVISION=true` 时）
+## 1.1 流程列表操作（可选，仅 `LAB_ENABLE_PROVISION=true` 时）
 
-用于无法进入 BKFlow Web 的租户测试用户，以当前登录身份在专用空间 `G` 内准备测试资源。默认关闭，且仅允许 `LAB_PROVISION_TENANTS`（默认 canway、zhongjin）中的 `editor`/`space_admin` 使用：
+“流程列表”页面默认通过 `get_template_list` 展示当前租户可见流程；开启 `LAB_ENABLE_PROVISION=true` 后，仅 `LAB_PROVISION_TENANTS`（默认 canway、zhongjin）中的 `editor`/`space_admin` 可在列表页创建流程、复制流程与创建任务：
 
 | 资源 operationId | 方法与路径（相对网关根） | 用途 |
 | --- | --- | --- |
-| `create_template` | `POST /space/{space_id}/create_template/` | 以 `source_template_id`（固定为公共模板 S）+ `auto_release=true` 复制本租户私有副本 |
-| `create_task` | `POST /space/{space_id}/create_task/` | 从公共模板 S 创建本租户任务，不启动任务 |
-| `get_template_list` | `GET /space/{space_id}/get_template_list/` | 新增“流程列表”页面：按当前登录租户查询可见流程，再按需申请 VIEW 票据打开固定画布 |
+| `create_template` | `POST /space/{space_id}/create_template/` | 创建本租户新流程（无 `source_template_id`），或复制列表页所选流程（带 `source_template_id` + `auto_release=true`） |
+| `create_task` | `POST /space/{space_id}/create_task/` | 从列表页所选且已发布流程创建本租户任务，不启动任务 |
+| `get_template_list` | `GET /space/{space_id}/get_template_list/` | 流程列表页按当前登录租户查询可见流程，并用于复制/建任务前的目标可见性校验；行内按需申请 VIEW 票据加载固定画布 |
 
 约束：
 
-- 源模板固定为 `LAB_SCENARIOS.shared_view` 指向的公共模板 S，接口不接受前端传入模板 ID、流程树、任务名、租户或 URL；
+- 创建接口不接受前端附加字段（仅空对象 `{}`）；复制与创建任务只接受 `template_id`，后端先调用 `get_template_list` 确认目标在当前租户可见范围内，未发布流程拒绝创建任务；不接受流程树、任务名、租户或 URL；
 - 必须使用当前登录用户凭据与真实租户，禁止用 system 管理员冒充 canway/zhongjin；
 - 目标空间必须绑定新应用 `bkflow-embed-lab`（新建 global 空间 G），否则 BKFlow 应用校验会拒绝；
-- 创建结果只返回资源编号等最小字段，写入验收记录后由管理员回填 `LAB_SCENARIOS` 并重启应用。
+- 创建结果只返回资源类型/编号、空间 ID、名称、租户等最小字段，写入验收记录便于回填场景配置。
 
 ## 2. 首版不申请
 
@@ -45,7 +45,7 @@
 | `apply_token_by_app` | 首版只做本人授权，不做代申请 |
 | `create_space` | 空间由管理员按管理流程创建；仅当明确改用 API 建空间时再单独申请 |
 | `revoke_token` | 首版不主动撤销票据；票据默认到期失效。如测试生命周期要求撤销，再单独申请并禁止提交空对象 `{}` |
-| 模板写接口（`update_template`、`release_template`、`debug` 相关等） | 首版只读；编辑场景仅作为策略对照，`LAB_ENABLE_EDIT` 初始关闭 |
+| 除 1.1 的 `create_template`/`create_task` 外的模板写接口（`update_template`、`release_template`、`debug` 相关等） | 首版不开放编辑；编辑场景仅作为策略对照，`LAB_ENABLE_EDIT` 初始关闭 |
 | 其他 SDK 列表/变量/插件接口 | 首版只对照模板详情与任务详情 |
 
 ## 3. 出站请求约定（已实现）
@@ -64,7 +64,7 @@
 
 ## 4. 申请方式（人工操作提示）
 
-进入 PMC 蓝鲸 API 网关 → 选择网关 `bkflow-eng-svc` → 资源权限/应用权限 → 选择新应用 `bkflow-embed-lab` → 申请上述 3 个 P0 资源（或由网关管理员按清单批量授权）→ 记录授权结果与生效时间。若平台要求填写申请理由，可使用：
+进入 PMC 蓝鲸 API 网关 → 选择网关 `bkflow-eng-svc` → 资源权限/应用权限 → 选择新应用 `bkflow-embed-lab` → 申请上述 3 个 P0 资源（如需启用流程列表的创建/复制/建任务，再申请 1.1 中 3 个资源；或由网关管理员按清单批量授权）→ 记录授权结果与生效时间。若平台要求填写申请理由，可使用：
 
 > BKFlow 全租户空间改造验收：通过独立测试 SaaS 以真实用户身份申请资源票据，仅调用只读 SDK 接口对照模板/任务数据，不执行任务、不修改模板。
 
