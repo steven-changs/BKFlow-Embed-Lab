@@ -130,6 +130,21 @@ if LAB_MODE == "pmc":
     REMOTE_STATIC_URL = (
         os.getenv("BKPAAS_REMOTE_STATIC_URL") or f"{BK_URL.rstrip('/')}/static_api/"
     ).rstrip("/") + "/"
+    RUN_MODE = os.getenv("RUN_MODE", "PRODUCT")
+    STATIC_VERSION = os.getenv("STATIC_VERSION", "0.1.0")
+    BK_DEV_URL = f"{_bk_paas_host}/app/list/"
+    WEIXIN_SITE_URL = f"{SITE_URL}weixin/"
+    WEIXIN_STATIC_URL = f"{SITE_URL}static/weixin/"
+    WEIXIN_REMOTE_STATIC_URL = (
+        os.getenv("BKPAAS_WEIXIN_REMOTE_STATIC_URL") or "https://mt.bk.tencent.com/static_api/"
+    ).rstrip("/") + "/"
+    IS_DISPLAY_LANGUAGE_CHANGE = "none"
+    # blueapps.account 多租户登录策略通过网关访问 bk-login，需要网关 URL 模板。
+    BK_COMPONENT_API_URL = os.getenv("BK_COMPONENT_API_URL", "").rstrip("/")
+    BK_API_URL_TMPL = (
+        os.getenv("BK_API_URL_TMPL")
+        or (f"{BK_COMPONENT_API_URL}/{{api_name}}" if BK_COMPONENT_API_URL else "")
+    ).rstrip("/")
     CACHES = {
         "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
         "login_db": {"BACKEND": "django.core.cache.backends.db.DatabaseCache", "LOCATION": "account_cache"},
