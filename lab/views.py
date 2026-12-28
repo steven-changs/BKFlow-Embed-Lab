@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import datetime, timezone as dt_timezone
 from typing import Any
+from urllib.parse import urlencode, urlparse
 
 from django.conf import settings
 from django.http import (
@@ -282,6 +283,7 @@ def index(request: HttpRequest) -> HttpResponse:
         "identity_name": identity.masked_name,
         "identity_tenant": identity.tenant_id,
         "logout_url": reverse("lab_mock_logout") if identity.is_mock else reverse("lab_logout"),
+        "switch_account_url": reverse("lab_mock_login_page") if identity.is_mock else reverse("lab_switch_account"),
     }
     return render(request, "lab/index.html", context)
 
@@ -311,19 +313,42 @@ def template_list_page(request: HttpRequest) -> HttpResponse:
             "identity_name": identity.masked_name,
             "identity_tenant": identity.tenant_id,
             "logout_url": reverse("lab_mock_logout") if identity.is_mock else reverse("lab_logout"),
+            "switch_account_url": reverse("lab_mock_login_page") if identity.is_mock else reverse("lab_switch_account"),
         },
     )
 
 
+def _platform_login_redirect(request: HttpRequest) -> HttpResponse:
+    """清理平台登录 Cookie 后跳转蓝鲸统一登录，确保可以切换账号。"""
+    login_url = (getattr(settings, "BK_LOGIN_URL", "") or "").rstrip("/")
+    if not login_url:
+        return redirect("lab_index")
+    target = request.build_absolute_uri(reverse("lab_index"))
+    if target.startswith("http://"):
+        target = "https://" + target[len("http://"):]
+    query = urlencode({"c_url": target, "app_code": settings.APP_CODE})
+    response = HttpResponseRedirect(f"{login_url}/?{query}")
+    login_host = urlparse(login_url).hostname
+    cookie_domain = f".{login_host}" if login_host else None
+    # 平台统一登录 Cookie 设置在父域名上，必须带相同 Domain 删除才能切换账号。
+    response.delete_cookie("bk_token", path="/", domain=cookie_domain)
+    return response
+
+
 def logout_view(request: HttpRequest) -> HttpResponse:
-    """清理本应用会话状态；不读取或删除 BKFlow 登录 Cookie。"""
+    """清理本应用会话并退出平台登录态；mock 模式返回模拟登录页。"""
     if settings.LAB_MOCK_ALLOWED:
         request.session.flush()
         return redirect("lab_mock_login_page")
     from django.contrib import auth
 
     auth.logout(request)
-    return redirect("lab_index")
+    return _platform_login_redirect(request)
+
+
+def switch_account_view(request: HttpRequest) -> HttpResponse:
+    """切换登录账号入口：清理当前会话与平台 Cookie 后前往登录页。"""
+    return logout_view(request)
 
 
 # ---------- 模拟登录与模拟画布（仅 mock 模式注册路由） ----------
@@ -1247,5 +1272,5 @@ def csrf_failure_view(request: HttpRequest, reason: str = "") -> HttpResponse:
     return _error_response(request, category="csrf_failed", status=403, trace_id=trace_id)
 
 
-for _exempt_view in (healthz, readyz, logout_view, csrf_failure_view):
+for _exempt_view in (healthz, readyz, logout_view, switch_account_view, csrf_failure_view):
     _exempt_view.login_exempt = True

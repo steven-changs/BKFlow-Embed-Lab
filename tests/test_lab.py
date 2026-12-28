@@ -1534,3 +1534,54 @@ class TemplateListTests(LabTestMixin, TestCase):
             "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/4/get_template_list/?offset=0&limit=200",
         )
         self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "canway")
+
+
+class LoginSwitchAccountTests(LabTestMixin, TestCase):
+    """右上角登录/切换账号入口与平台 Cookie 清理。"""
+
+    def test_topbar_shows_switch_account_and_logout_links(self) -> None:
+        """首页与流程列表页右上角应显示切换账号和退出登录入口。"""
+        client = self.login(Client(), "canway_alice")
+        for path in ("/", "/template-list/"):
+            body = client.get(path).content.decode("utf-8")
+            self.assertIn("切换账号", body)
+            self.assertIn("退出登录", body)
+            self.assertIn("/mock/login/", body)
+
+    def test_mock_switch_account_flushes_session_and_redirects_login(self) -> None:
+        """模拟模式下切换账号应清理会话并返回模拟登录页。"""
+        client = self.login(Client(), "canway_alice")
+        resp = client.get("/switch-account/")
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/mock/login/")
+        self.assertIsNone(client.session.get(MOCK_SESSION_KEY))
+
+    def test_mock_logout_returns_login_page(self) -> None:
+        """模拟模式退出登录应清理会话并返回模拟登录页。"""
+        client = self.login(Client(), "canway_alice")
+        resp = client.get("/logout/")
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/mock/login/")
+        self.assertIsNone(client.session.get(MOCK_SESSION_KEY))
+
+    @override_settings(
+        LAB_MODE="pmc",
+        LAB_MOCK_ALLOWED=False,
+        BK_LOGIN_URL="https://bk-pmc.bktencent.com/login",
+        APP_CODE="bkflow-embed-lab",
+    )
+    def test_pmc_switch_account_redirects_platform_login_and_clears_cookie(self) -> None:
+        """PMC 模式切换账号应删除父域 bk_token 并跳转蓝鲸统一登录。"""
+        resp = Client().get("/switch-account/")
+        self.assertEqual(resp.status_code, 302)
+        location = urlparse(resp["Location"])
+        self.assertEqual(location.scheme, "https")
+        self.assertEqual(location.netloc, "bk-pmc.bktencent.com")
+        self.assertEqual(location.path, "/login/")
+        query = parse_qs(location.query)
+        self.assertEqual(query["c_url"], ["https://testserver/"])
+        self.assertEqual(query["app_code"], ["bkflow-embed-lab"])
+        cookie = resp.cookies["bk_token"]
+        self.assertEqual(cookie["domain"], ".bk-pmc.bktencent.com")
+        self.assertEqual(cookie["max-age"], 0)
+        self.assertEqual(cookie.value, "")

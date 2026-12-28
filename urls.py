@@ -13,6 +13,7 @@ urlpatterns = [
     path("", views.index, name="lab_index"),
     path("template-list/", views.template_list_page, name="lab_template_list_page"),
     path("logout/", views.logout_view, name="lab_logout"),
+    path("switch-account/", views.switch_account_view, name="lab_switch_account"),
     path("api/me/", views.api_me, name="lab_api_me"),
     path("api/scenarios/", views.api_scenarios, name="lab_api_scenarios"),
     path("api/template-list/", views.api_template_list, name="lab_api_template_list"),

@@ -22,7 +22,8 @@
       <span class="chip">租户：{{ identity_tenant }}</span>
       <span class="chip">用户：{{ identity_name }}</span>
       <a class="link" href="{% url 'lab_index' %}">返回验收台</a>
-      <a class="link" id="logout-link" href="{{ logout_url }}">退出</a>
+      <a class="link" id="switch-account-link" href="{{ switch_account_url }}">切换账号</a>
+      <a class="link" id="logout-link" href="{{ logout_url }}">退出登录</a>
     </div>
   </header>
 
