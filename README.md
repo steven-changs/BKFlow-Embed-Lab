@@ -116,7 +116,7 @@ python manage.py runserver 127.0.0.1:8765 --noreload
 
 ```text
 template/view/{模板ID}/?space_id={G}&token={资源票据}
-template/edit/{模板ID}/?space_id={G}&token={资源票据}
+template/view/{模板ID}/?space_id={G}&token={资源票据}（编辑场景携带 EDIT 票据，进入后点击“编辑”进入草稿态）
 taskflow/execute/{G}/?instanceId={任务ID}&token={资源票据}
 ```
 

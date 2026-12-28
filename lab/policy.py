@@ -26,7 +26,9 @@ ALLOWED_KINDS: dict[str, dict[str, str]] = {
     "template_edit": {
         "resource_type": "TEMPLATE",
         "permission_type": "EDIT",
-        "path": "template/edit/{resource_id}/?space_id={space_id}&token={token}",
+        # BKFlow 开启版本管理且模板尚无草稿时，直接打开 template/edit 不会初始化草稿、
+        # 不显示保存/发布按钮；固定使用视图入口携带 EDIT 票据，进入后点击“编辑”进入草稿态。
+        "path": "template/view/{resource_id}/?space_id={space_id}&token={token}",
     },
     "task_view": {
         "resource_type": "TASK",

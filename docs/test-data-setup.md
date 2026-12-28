@@ -126,7 +126,7 @@
 说明：
 
 - `kind=template_view` → `TEMPLATE` + `VIEW`，路由 `template/view/{资源}/?space_id={G}&token={票据}`；
-- `kind=template_edit` → `TEMPLATE` + `EDIT`，路由 `template/edit/{资源}/?space_id={G}&token={票据}`，受 `LAB_ENABLE_EDIT` 开关控制（PMC 初始 `false`）；
+- `kind=template_edit` → `TEMPLATE` + `EDIT`，固定入口 `template/view/{资源}/?space_id={G}&token={票据}`，受 `LAB_ENABLE_EDIT` 开关控制（PMC 初始 `false`）。在开启版本管理的空间中，进入视图后点击页头“编辑”按钮才会初始化草稿并出现保存/发布按钮；直接打开 `template/edit` 且无草稿时 BKFlow 前端不会显示保存按钮；
 - `kind=task_view` → `TASK` + `VIEW`，路由 `taskflow/execute/{G}/?instanceId={任务}/&token={票据}`，受 `LAB_ENABLE_TASK` 开关控制（PMC 初始 `false`）；
 - `resources` 支持 `"*"`（全租户共用）或按租户映射；未配置对应租户时拒绝（`resource_not_configured`）；
 - 需要展示、切换多个模板时，在 `scenarios` 中为每个模板增加独立场景键（如 `shared_view_2`），页面会自动在“选择流程”下拉框中列出；同一时刻只加载一个 iframe，切换时销毁旧画布再新建；

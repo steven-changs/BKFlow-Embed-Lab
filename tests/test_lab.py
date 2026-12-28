@@ -401,6 +401,21 @@ class L05RoutingTests(LabTestMixin, TestCase):
         self.assertEqual(parsed.path, "/bkflow-eng-svc/taskflow/execute/900/")
         self.assertEqual(parse_qs(parsed.query), {"instanceId": ["901"], "token": ["c" * 32]})
 
+    @override_settings(
+        LAB_MODE="pmc",
+        LAB_MOCK_ALLOWED=False,
+        BKFLOW_SITE_URL="https://apps.bk-pmc.bktencent.com/bkflow-eng-svc/",
+        LAB_ENABLE_EDIT=True,
+    )
+    def test_template_edit_uses_view_entry_for_versioned_spaces(self) -> None:
+        """编辑场景应固定使用携带 EDIT 票据的视图入口，避免版本管理空间无保存按钮。"""
+        request = RequestFactory().get("/")
+        url = build_embed_url(request, self._scenario("template_edit"), "b" * 32)
+        self.assertEqual(
+            url,
+            "https://apps.bk-pmc.bktencent.com/bkflow-eng-svc/template/view/901/?space_id=900&token=" + "b" * 32,
+        )
+
     def test_invalid_site_and_gateway_urls_rejected(self) -> None:
         """非法站点与网关地址（HTTP、带查询/凭据）应被拒绝。"""
         for bad_url in ("http://apps.example.com/", "https://u:p@apps.example.com/", "https://apps.example.com/?a=1"):
