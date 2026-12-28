@@ -200,6 +200,14 @@ if LAB_MODE == "pmc":
     _bk_url_origin = urlparse(BK_URL)
     if _bk_url_origin.scheme in ("http", "https") and _bk_url_origin.netloc:
         _csrf_origins.append(f"{_bk_url_origin.scheme}://{_bk_url_origin.netloc}")
+    if _bk_url_origin.netloc:
+        # 平台入口代理可能不向 Django 传递原始 https 协议，同时信任同主机两种协议。
+        _csrf_origins.extend(
+            [
+                f"http://{_bk_url_origin.netloc}",
+                f"https://{_bk_url_origin.netloc}",
+            ]
+        )
     CSRF_TRUSTED_ORIGINS = sorted(set(_csrf_origins))
 
 LANGUAGE_CODE = "zh-hans"

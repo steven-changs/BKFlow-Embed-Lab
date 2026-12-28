@@ -1077,7 +1077,18 @@ def api_report(request: HttpRequest) -> HttpResponse:
 def csrf_failure_view(request: HttpRequest, reason: str = "") -> HttpResponse:
     """CSRF 校验失败时返回脱敏错误页，不暴露原因细节。"""
     trace_id = new_trace_id()
-    logger.warning("csrf_failed trace=%s", trace_id)
+    lowered = (reason or "").lower()
+    if "origin" in lowered or "referer" in lowered:
+        reason_kind = "origin_mismatch"
+    elif "cookie not set" in lowered:
+        reason_kind = "cookie_missing"
+    elif "incorrect" in lowered:
+        reason_kind = "token_incorrect"
+    elif "missing" in lowered:
+        reason_kind = "token_missing"
+    else:
+        reason_kind = "other"
+    logger.warning("csrf_failed trace=%s reason=%s", trace_id, reason_kind)
     return _error_response(request, category="csrf_failed", status=403, trace_id=trace_id)
 
 

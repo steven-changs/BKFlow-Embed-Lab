@@ -66,8 +66,8 @@ modules:
             value: "editor,space_admin"
             description: 允许使用资源准备的验收台角色（逗号分隔）
           - name: LAB_CSRF_TRUSTED_ORIGINS
-            value: ""
-            description: 如需跨域来源访问时填写 https://<应用实际域名>
+            value: https://apps.bk-pmc.bktencent.com
+            description: 应用实际 HTTPS 访问来源，用于平台代理下同源表单 CSRF 校验
           - name: DJANGO_ALLOWED_HOSTS
             value: "*"
             description: 允许的 Host
