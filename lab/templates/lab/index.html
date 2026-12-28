@@ -10,13 +10,13 @@
 <div id="lab-app"
      data-mode="{{ mode }}"
      data-mock="{{ is_mock|yesno:'true,false' }}"
-     data-me-url="/api/me/"
-     data-scenarios-url="/api/scenarios/"
-     data-token-apply-url="/api/token/apply/"
-     data-launch-url="/api/embed-launch/"
-     data-embed-url="/api/embed-ticket/"
-     data-sdk-url="/api/sdk-check/"
-     data-report-url="/api/report/"
+     data-me-url="{% url 'lab_api_me' %}"
+     data-scenarios-url="{% url 'lab_api_scenarios' %}"
+     data-token-apply-url="{% url 'lab_api_token_apply' %}"
+     data-launch-url="{% url 'lab_api_embed_launch' %}"
+     data-embed-url="{% url 'lab_api_embed_ticket' %}"
+     data-sdk-url="{% url 'lab_api_sdk_check' %}"
+     data-report-url="{% url 'lab_api_report' %}"
      data-logout-url="{{ logout_url }}">
   <header class="topbar">
     <div class="brand">
@@ -164,7 +164,7 @@
     </aside>
   </div>
 
-  <form id="embed-form" method="post" action="/api/embed-launch/" target="canvas-frame" hidden>
+  <form id="embed-form" method="post" action="{% url 'lab_api_embed_launch' %}" target="canvas-frame" hidden>
     {% csrf_token %}
     <input type="hidden" name="scenario" id="embed-scenario" value="">
   </form>

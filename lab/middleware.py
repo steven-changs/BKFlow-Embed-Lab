@@ -45,7 +45,7 @@ class LabSecurityHeadersMiddleware:
                 "base-uri 'self'; "
                 "object-src 'none'"
             )
-        if request.path in FORM_PAGE_PATHS:
+        if (request.path_info or "/") in FORM_PAGE_PATHS:
             response["Referrer-Policy"] = "same-origin"
         else:
             response["Referrer-Policy"] = "no-referrer"
@@ -60,7 +60,7 @@ class LabCacheControlMiddleware:
 
     def __call__(self, request):
         response = self.get_response(request)
-        path = request.path or "/"
+        path = request.path_info or "/"
         if not path.startswith(STATIC_PREFIXES):
             response["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response["Pragma"] = "no-cache"

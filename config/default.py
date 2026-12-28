@@ -7,6 +7,7 @@
 
 import json
 import os
+from urllib.parse import urlparse
 
 from config import APP_CODE, APP_ID, APP_TOKEN, BASE_DIR, BK_URL, RUN_VER, SECRET_KEY
 
@@ -105,17 +106,40 @@ if LAB_MODE == "pmc":
         "blueapps.template.context_processors.blue_settings",
     ]
 
-    BK_LOGIN_URL = os.getenv("BK_LOGIN_URL", f"{BK_URL.rstrip('/')}/login").rstrip("/")
-    BK_LOGIN_INNER_URL = os.getenv("BK_LOGIN_INNER_URL", f"{BK_URL.rstrip('/')}/login").rstrip("/")
-    SITE_URL = os.getenv("BKPAAS_SUB_PATH", "/")
+    SITE_URL = os.getenv("BKPAAS_SUB_PATH", "/") or "/"
+    if not SITE_URL.startswith("/"):
+        SITE_URL = f"/{SITE_URL}"
+    if not SITE_URL.endswith("/"):
+        SITE_URL = f"{SITE_URL}/"
     STATIC_ROOT = BASE_DIR / "staticfiles"
     FORCE_SCRIPT_NAME = SITE_URL
-    STATIC_URL = os.getenv("BKPAAS_REMOTE_STATIC_URL", f"{SITE_URL.rstrip('/')}/static/")
+    STATIC_URL = f"{SITE_URL.rstrip('/')}/static/"
+    WHITENOISE_STATIC_PREFIX = "/static/"
+    _bk_paas_host = (os.getenv("BK_PAAS2_URL") or BK_URL).rstrip("/")
+    _bk_paas_inner_host = (os.getenv("BK_PAAS2_INNER_URL") or _bk_paas_host).rstrip("/")
+    BK_PAAS_HOST = _bk_paas_host
+    BK_PAAS_INNER_HOST = _bk_paas_inner_host
+    BK_LOGIN_URL = (
+        os.getenv("BKPAAS_LOGIN_URL") or os.getenv("BK_LOGIN_URL") or f"{_bk_paas_host}/login"
+    ).rstrip("/")
+    BK_LOGIN_INNER_URL = (
+        os.getenv("BKPAAS_LOGIN_INNER_URL")
+        or os.getenv("BK_LOGIN_INNER_URL")
+        or f"{_bk_paas_inner_host}/login"
+    ).rstrip("/")
+    REMOTE_STATIC_URL = (
+        os.getenv("BKPAAS_REMOTE_STATIC_URL") or f"{BK_URL.rstrip('/')}/static_api/"
+    ).rstrip("/") + "/"
     CACHES = {
         "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
         "login_db": {"BACKEND": "django.core.cache.backends.db.DatabaseCache", "LOCATION": "account_cache"},
     }
     SESSION_COOKIE_NAME = f"{APP_CODE}_sessionid"
+    # blueapps.account 迁移及登录框架依赖的设置项
+    BLUEAPPS_ENABLE_DB_ENCRYPTION = False
+    INIT_SUPERUSER = [
+        name.strip() for name in os.getenv("INIT_SUPERUSER", "").split(",") if name.strip()
+    ]
     CSRF_COOKIE_NAME = f"{APP_CODE}_csrftoken"
     LOGIN_CACHE_EXPIRED = int(os.getenv("LOGIN_CACHE_EXPIRED", "60"))
 else:
@@ -153,9 +177,15 @@ SECURE_REFERRER_POLICY = "no-referrer"
 if LAB_MODE == "pmc":
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
-    CSRF_TRUSTED_ORIGINS = [
+    # 平台容器位于 HTTPS 入口代理之后，依据代理头识别原始 HTTPS 请求。
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    _csrf_origins = [
         origin.strip() for origin in os.getenv("LAB_CSRF_TRUSTED_ORIGINS", "").split(",") if origin.strip()
     ]
+    _bk_url_origin = urlparse(BK_URL)
+    if _bk_url_origin.scheme in ("http", "https") and _bk_url_origin.netloc:
+        _csrf_origins.append(f"{_bk_url_origin.scheme}://{_bk_url_origin.netloc}")
+    CSRF_TRUSTED_ORIGINS = sorted(set(_csrf_origins))
 
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"

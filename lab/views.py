@@ -15,6 +15,7 @@ from django.http import (
     JsonResponse,
 )
 from django.shortcuts import redirect, render
+from django.urls import reverse
 
 from lab import policy
 from lab.diagnostics import (
@@ -229,7 +230,7 @@ def index(request: HttpRequest) -> HttpResponse:
         "is_mock": identity.is_mock,
         "identity_name": identity.masked_name,
         "identity_tenant": identity.tenant_id,
-        "logout_url": "/mock/logout/" if identity.is_mock else "/logout/",
+        "logout_url": reverse("lab_mock_logout") if identity.is_mock else reverse("lab_logout"),
     }
     return render(request, "lab/index.html", context)
 
@@ -242,7 +243,7 @@ def logout_view(request: HttpRequest) -> HttpResponse:
     from django.contrib import auth
 
     auth.logout(request)
-    return redirect("/")
+    return redirect("lab_index")
 
 
 # ---------- 模拟登录与模拟画布（仅 mock 模式注册路由） ----------

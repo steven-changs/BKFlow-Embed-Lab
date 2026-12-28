@@ -11,7 +11,7 @@
     <h1>BKFlow 画布验收台</h1>
     <p class="notice notice-warn">本地模拟模式：仅用于离线开发与自动化测试，真实平台环境禁止使用。</p>
     <p class="muted">请选择一个预置测试身份进入验收台。租户与角色由服务端模拟目录决定，不能在此输入其他租户或用户名。</p>
-    <form method="post" action="/mock/login/submit/" class="login-form">
+    <form method="post" action="{% url 'lab_mock_login_submit' %}" class="login-form">
       {% csrf_token %}
       <ul class="identity-list">
         {% for user in users %}
