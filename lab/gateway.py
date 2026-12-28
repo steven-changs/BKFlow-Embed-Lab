@@ -277,6 +277,25 @@ class RealGateway:
             headers.update(extra)
         return headers
 
+    @staticmethod
+    def _safe_error_detail(response: Any) -> str:
+        """只提取网关错误的短错误码与脱敏消息，不记录响应正文或请求头。"""
+        try:
+            payload = response.json()
+        except Exception:  # pylint: disable=broad-except
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+        code = payload.get("code", error.get("code", ""))
+        message = payload.get("message") or payload.get("msg") or error.get("message") or ""
+        parts: list[str] = []
+        if isinstance(code, (int, str)) and str(code):
+            parts.append(f"code={str(code)[:32]}")
+        if isinstance(message, str) and message.strip():
+            parts.append(f"message={redact_text(message)}")
+        return " ".join(parts)
+
     def _request(
         self,
         method: str,
@@ -310,8 +329,10 @@ class RealGateway:
         if 300 <= status < 400:
             raise GatewayError("gateway_unexpected_redirect", 502, status)
         if status in (401, 403):
+            logger.warning("gateway_forbidden status=%s %s", status, self._safe_error_detail(response))
             raise GatewayError("gateway_forbidden", 403, status)
         if status != 200:
+            logger.warning("gateway_http_error status=%s %s", status, self._safe_error_detail(response))
             raise GatewayError("gateway_http_error", 502, status)
         try:
             payload = response.json()
