@@ -30,8 +30,8 @@ modules:
             value: pmc
             description: 固定为 pmc；平台环境声明 mock 将拒绝就绪
           - name: DISABLE_COLLECTSTATIC
-            value: "1"
-            description: 构建阶段跳过 Buildpack 自动 collectstatic；由预发布钩子执行
+            value: "0"
+            description: 构建阶段执行 collectstatic，确保 staticfiles 随构建产物进入运行进程
           - name: BKFLOW_SITE_URL
             value: https://apps.bk-pmc.bktencent.com/bkflow-eng-svc/
             description: BKFlow 站点根地址（含部署前缀与结尾斜杠，部署前再次核对）
