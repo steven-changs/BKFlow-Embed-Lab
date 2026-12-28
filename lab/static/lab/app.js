@@ -15,6 +15,8 @@
     launchUrl: root.dataset.launchUrl,
     embedUrl: root.dataset.embedUrl,
     sdkUrl: root.dataset.sdkUrl,
+    provisionCopyUrl: root.dataset.provisionCopyUrl,
+    provisionTaskUrl: root.dataset.provisionTaskUrl,
     reportUrl: root.dataset.reportUrl,
     logoutUrl: root.dataset.logoutUrl,
   };
@@ -120,6 +122,18 @@
     if (mockChip) {
       mockChip.hidden = !me.mock;
     }
+    var canProvision = !!(me.features && me.features.provision);
+    var provisionNav = byId("nav-provision");
+    var provisionPanel = byId("view-provision");
+    if (provisionNav) {
+      provisionNav.hidden = !canProvision;
+    }
+    if (provisionPanel) {
+      provisionPanel.hidden = !canProvision;
+      if (!canProvision && provisionPanel.classList.contains("is-active")) {
+        switchView("overview");
+      }
+    }
     renderOverview();
     renderPolicy();
   }
@@ -154,7 +168,8 @@
       {
         label: "功能开关",
         value: "编辑：" + (me.features.edit ? "开" : "关"),
-        sub: "任务：" + (me.features.task ? "开" : "关") + " · 操作：" + (me.features.operate ? "开" : "关"),
+        sub: "任务：" + (me.features.task ? "开" : "关") + " · 操作：" + (me.features.operate ? "开" : "关") +
+          " · 资源准备：" + (me.features.provision ? "开" : "关"),
       },
       {
         label: "已授权场景",
@@ -774,6 +789,77 @@
     return true;
   }
 
+  /* ---------- 资源准备 ---------- */
+  function setProvisionButtonsDisabled(disabled) {
+    ["provision-copy", "provision-task"].forEach(function (id) {
+      var button = byId(id);
+      if (button) {
+        button.disabled = disabled;
+      }
+    });
+  }
+
+  function renderProvisionResult(created, action) {
+    var host = byId("provision-result");
+    if (!host) {
+      return;
+    }
+    host.replaceChildren();
+    if (!created) {
+      host.appendChild(emptyState("尚未执行资源准备"));
+      return;
+    }
+    var dl = make("dl", "kv");
+    [
+      ["资源类型", created.resource_type],
+      ["资源编号", created.resource_id],
+      ["所属空间", created.space_id],
+      ["名称", created.name || "-"],
+      ["租户", created.tenant],
+    ].forEach(function (row) {
+      dl.appendChild(make("dt", "", row[0]));
+      dl.appendChild(make("dd", "", row[1]));
+    });
+    host.appendChild(dl);
+    var hint = action === "template_copy"
+      ? "请将资源编号填入 LAB_SCENARIOS 的 private_view / private_edit 对应租户 resources 后重启应用。"
+      : "请将资源编号填入 LAB_SCENARIOS 的 task_view 对应租户 resources，并确认 LAB_ENABLE_TASK 已开启。";
+    host.appendChild(make("p", "notice notice-warn", hint));
+  }
+
+  async function runProvision(action) {
+    var url = action === "template_copy" ? cfg.provisionCopyUrl : cfg.provisionTaskUrl;
+    var host = byId("provision-result");
+    if (!url) {
+      return;
+    }
+    setProvisionButtonsDisabled(true);
+    if (host) {
+      host.replaceChildren(emptyState("正在调用 BKFlow 网关…"));
+    }
+    var result = await apiJson(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-CSRFToken": csrfToken,
+      },
+      body: "{}",
+    });
+    setProvisionButtonsDisabled(false);
+    if (result.status === 200 && result.data && result.data.ok === true) {
+      renderProvisionResult(result.data.created, action);
+    } else if (host) {
+      host.replaceChildren(
+        emptyState(
+          "资源准备失败：" + ((result.data && result.data.category) || result.status) +
+          " · 追踪号 " + ((result.data && result.data.trace_id) || "-")
+        )
+      );
+    }
+    loadReport();
+  }
+
   function bindEvents() {
     document.querySelectorAll(".nav-item").forEach(function (item) {
       item.addEventListener("click", function () {
@@ -803,6 +889,18 @@
     byId("sdk-run").addEventListener("click", runSdkCheck);
     byId("report-refresh").addEventListener("click", loadReport);
     byId("report-export").addEventListener("click", exportReport);
+    var provisionCopy = byId("provision-copy");
+    if (provisionCopy) {
+      provisionCopy.addEventListener("click", function () {
+        runProvision("template_copy");
+      });
+    }
+    var provisionTask = byId("provision-task");
+    if (provisionTask) {
+      provisionTask.addEventListener("click", function () {
+        runProvision("task");
+      });
+    }
 
     var drawer = byId("drawer");
     byId("drawer-toggle").addEventListener("click", function () {

@@ -80,6 +80,12 @@ DEFAULT_MESSAGES = {
     "grant_invalid": "已申请的 Token 与当前身份或场景不一致，请重新申请",
     "mock_mode_forbidden": "平台环境禁止使用本地模拟模式",
     "mode_invalid": "运行模式配置无效",
+    "provision_disabled": "资源准备功能尚未开启",
+    "provision_not_allowed": "当前身份无权使用资源准备功能",
+    "provision_source_unavailable": "公共模板场景未配置，无法准备资源",
+    "gateway_resource_invalid": "网关返回的资源编号无效",
+    "gateway_tenant_mismatch": "网关返回的资源租户与当前身份不一致",
+    "method_not_allowed": "请求方法不被允许",
 }
 
 
@@ -154,6 +160,44 @@ def _require_method(request: HttpRequest, allowed: tuple[str, ...]) -> HttpRespo
         response["Allow"] = ", ".join(allowed)
         return response
     return None
+
+
+def _parse_empty_json_body(request: HttpRequest) -> None:
+    """资源准备接口不接受前端传入资源、租户、模板树或地址，只允许空对象。"""
+    content_type = (request.content_type or "").lower()
+    if "application/json" in content_type:
+        raw_body = (request.body or b"").decode("utf-8").strip()
+        if not raw_body:
+            return
+        try:
+            data = json.loads(raw_body)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise RequestError("body_invalid") from exc
+        if not isinstance(data, dict):
+            raise RequestError("body_invalid")
+    else:
+        data = request.POST.dict()
+    keys = set(data) - {"csrfmiddlewaretoken"}
+    if keys:
+        raise RequestError("unexpected_parameter")
+
+
+def _provision_allowed(identity: Identity) -> bool:
+    if not getattr(settings, "LAB_ENABLE_PROVISION", False):
+        return False
+    if identity.is_mock and not settings.LAB_MOCK_ALLOWED:
+        return False
+    tenants = getattr(settings, "LAB_PROVISION_TENANTS", [])
+    roles = set(getattr(settings, "LAB_PROVISION_ROLES", []))
+    if not isinstance(tenants, list) or identity.tenant_id not in tenants:
+        return False
+    return bool(set(identity.roles) & roles)
+
+
+def _provision_name(prefix: str, tenant_id: str) -> str:
+    stamp = datetime.now(dt_timezone.utc).strftime("%Y%m%d%H%M%S")
+    safe_tenant = "".join(ch for ch in tenant_id if ch.isalnum() or ch in "-_")[:16] or "tenant"
+    return f"{prefix}-{safe_tenant}-{stamp}"[:128]
 
 
 # ---------- 健康检查 ----------
@@ -351,6 +395,7 @@ def api_me(request: HttpRequest) -> HttpResponse:
                 "edit": bool(settings.LAB_ENABLE_EDIT),
                 "task": bool(settings.LAB_ENABLE_TASK),
                 "operate": bool(settings.LAB_ENABLE_OPERATE),
+                "provision": _provision_allowed(identity),
             },
             "environment": {
                 "name": "local-mock" if identity.is_mock else "pmc",
@@ -880,6 +925,128 @@ def api_sdk_check(request: HttpRequest) -> HttpResponse:
             "fields": fields,
         }
     )
+
+
+def _api_provision(request: HttpRequest, action: str) -> HttpResponse:
+    """固定资源准备动作：只读公共模板 S，按当前身份复制模板或创建任务。"""
+    method_error = _require_method(request, ("POST",))
+    if method_error:
+        return method_error
+    trace_id = new_trace_id()
+    try:
+        identity = resolve_identity(request)
+    except IdentityError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    if not settings.LAB_ENABLE_PROVISION:
+        return _json(_error_payload("provision_disabled", trace_id), 403)
+    if not _provision_allowed(identity):
+        return _json(_error_payload("provision_not_allowed", trace_id), 403)
+
+    summary = _identity_summary(identity)
+    try:
+        _parse_empty_json_body(request)
+    except RequestError as exc:
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    try:
+        source = policy.authorize(identity, "shared_view")
+        if source.kind != "template_view":
+            raise policy.PolicyError("provision_source_unavailable", 503)
+    except policy.PolicyError as exc:
+        category = (
+            "provision_source_unavailable"
+            if exc.category in ("scenario_unknown", "scenarios_not_configured")
+            else exc.category
+        )
+        append_report(
+            request,
+            scenario="shared_view",
+            entry="provision",
+            identity_summary=summary,
+            result="denied",
+            category=category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(category, trace_id), exc.status)
+
+    try:
+        credential = get_user_credential(request, identity)
+        gateway = get_gateway()
+        if action == "template_copy":
+            created = gateway.copy_template(
+                space_id=source.space_id,
+                source_template_id=source.resource_id,
+                name=_provision_name("lab-private", identity.tenant_id),
+                username=identity.username,
+                tenant_id=identity.tenant_id,
+                user_token=credential,
+            )
+        else:
+            created = gateway.create_task(
+                space_id=source.space_id,
+                template_id=source.resource_id,
+                name=_provision_name("lab-task", identity.tenant_id),
+                username=identity.username,
+                tenant_id=identity.tenant_id,
+                user_token=credential,
+            )
+    except IdentityError as exc:
+        append_report(
+            request,
+            scenario=action,
+            entry="provision",
+            identity_summary=summary,
+            result="denied",
+            category=exc.category,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+    except GatewayError as exc:
+        append_report(
+            request,
+            scenario=action,
+            entry="provision",
+            identity_summary=summary,
+            result="error",
+            category=exc.category,
+            http_status=exc.http_status,
+            trace_id=trace_id,
+        )
+        return _json(_error_payload(exc.category, trace_id), exc.status)
+
+    append_report(
+        request,
+        scenario=action,
+        entry="provision",
+        identity_summary=summary,
+        result="ok",
+        http_status=200,
+        trace_id=trace_id,
+        detail=f"已创建 {created.resource_type} {created.resource_id}",
+    )
+    logger.info("provision_ok action=%s tenant=%s trace=%s", action, identity.tenant_id, trace_id)
+    return _json(
+        {
+            "ok": True,
+            "trace_id": trace_id,
+            "created": {
+                "resource_type": created.resource_type,
+                "resource_id": created.resource_id,
+                "space_id": created.space_id,
+                "name": created.name,
+                "tenant": created.tenant_id,
+            },
+        }
+    )
+
+
+def api_provision_template_copy(request: HttpRequest) -> HttpResponse:
+    """通过 BKFlow create_template 接口复制公共模板为本租户私有副本。"""
+    return _api_provision(request, "template_copy")
+
+
+def api_provision_task(request: HttpRequest) -> HttpResponse:
+    """通过 BKFlow create_task 接口从公共模板创建本租户任务（不启动）。"""
+    return _api_provision(request, "task")
 
 
 def api_report(request: HttpRequest) -> HttpResponse:

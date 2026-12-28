@@ -78,7 +78,7 @@ def append_report(
 ) -> dict:
     """追加一条仅含脱敏字段的验收记录到当前会话。"""
     items = _get_report_list(request)
-    normalized_entry = entry if entry in ("iframe", "sdk", "token") else "iframe"
+    normalized_entry = entry if entry in ("iframe", "sdk", "token", "provision") else "iframe"
     record = {
         "id": uuid.uuid4().hex[:12],
         "time": now_iso(),

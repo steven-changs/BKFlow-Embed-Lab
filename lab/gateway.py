@@ -48,6 +48,17 @@ class TokenGrant:
     username: str
 
 
+@dataclass(frozen=True)
+class ProvisionResult:
+    """通过固定网关接口创建的模板或任务的最小标识。"""
+
+    resource_type: str
+    resource_id: str
+    space_id: str
+    name: str
+    tenant_id: str
+
+
 def _is_valid_token(token: Any) -> bool:
     if not isinstance(token, str):
         return False
@@ -131,6 +142,46 @@ def parse_apply_response(
         permission_type=permission_type,
         space_id=str(space_id),
         username=username,
+    )
+
+
+def parse_created_resource(
+    payload: Any,
+    *,
+    resource_type: str,
+    space_id: str,
+    tenant_id: str,
+    username: str,
+    expected_template_id: str | None = None,
+) -> ProvisionResult:
+    """校验资源创建响应，只返回资源编号等最小字段。"""
+    data = check_business_payload(payload, target="gateway")
+    raw_id = data.get("id")
+    if not isinstance(raw_id, int) or raw_id <= 0:
+        raise GatewayError("gateway_resource_invalid", 502, 200)
+    returned_space = data.get("space_id")
+    if returned_space is not None and str(returned_space) != str(space_id):
+        raise GatewayError("gateway_space_mismatch", 502, 200)
+    returned_creator = data.get("creator")
+    if isinstance(returned_creator, str) and returned_creator != username:
+        raise GatewayError("gateway_identity_mismatch", 502, 200)
+    returned_tenant = data.get("tenant_id")
+    if isinstance(returned_tenant, str) and returned_tenant != tenant_id:
+        raise GatewayError("gateway_tenant_mismatch", 502, 200)
+    returned_template = data.get("template_id")
+    if (
+        expected_template_id is not None
+        and returned_template is not None
+        and str(returned_template) != str(expected_template_id)
+    ):
+        raise GatewayError("gateway_resource_mismatch", 502, 200)
+    name = data.get("name") if isinstance(data.get("name"), str) else ""
+    return ProvisionResult(
+        resource_type=resource_type,
+        resource_id=str(raw_id),
+        space_id=str(space_id),
+        name=name,
+        tenant_id=tenant_id,
     )
 
 
@@ -330,6 +381,70 @@ class RealGateway:
             permission_type=scenario.permission_type,
         )
 
+    def copy_template(
+        self,
+        *,
+        space_id: str,
+        source_template_id: str,
+        name: str,
+        username: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        """以当前用户身份复制公共模板为本租户私有副本，并发布 1.0.0。"""
+        body = {
+            "name": name,
+            "source_template_id": int(source_template_id),
+            "auto_release": True,
+            "creator": username,
+        }
+        _, payload = self._request(
+            "POST",
+            f"space/{space_id}/create_template/",
+            tenant_id=tenant_id,
+            user_token=user_token,
+            body=body,
+        )
+        return parse_created_resource(
+            payload,
+            resource_type="TEMPLATE",
+            space_id=space_id,
+            tenant_id=tenant_id,
+            username=username,
+        )
+
+    def create_task(
+        self,
+        *,
+        space_id: str,
+        template_id: str,
+        name: str,
+        username: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        """以当前用户身份从固定模板创建本租户任务（不启动任务）。"""
+        body = {
+            "template_id": int(template_id),
+            "name": name,
+            "creator": username,
+        }
+        _, payload = self._request(
+            "POST",
+            f"space/{space_id}/create_task/",
+            tenant_id=tenant_id,
+            user_token=user_token,
+            body=body,
+        )
+        return parse_created_resource(
+            payload,
+            resource_type="TASK",
+            space_id=space_id,
+            tenant_id=tenant_id,
+            username=username,
+            expected_template_id=template_id,
+        )
+
 
 class MockGateway:
     """离线模拟网关：记录调用次数，支持测试注入各类失败响应。"""
@@ -458,6 +573,68 @@ class MockGateway:
             space_id=scenario.space_id,
             tenant_id=tenant_id,
             permission_type=scenario.permission_type,
+        )
+
+    def copy_template(
+        self,
+        *,
+        space_id: str,
+        source_template_id: str,
+        name: str,
+        username: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        self.calls.append(
+            {
+                "method": "template_copy",
+                "space_id": str(space_id),
+                "source_template_id": str(source_template_id),
+                "tenant_id": tenant_id,
+                "username": username,
+            }
+        )
+        mode = self._active_failure("provision")
+        if mode:
+            self._raise_failure(mode, "provision")
+        resource_id = {"canway": "911", "zhongjin": "921"}.get(tenant_id, "931")
+        return ProvisionResult(
+            resource_type="TEMPLATE",
+            resource_id=resource_id,
+            space_id=str(space_id),
+            name=name,
+            tenant_id=tenant_id,
+        )
+
+    def create_task(
+        self,
+        *,
+        space_id: str,
+        template_id: str,
+        name: str,
+        username: str,
+        tenant_id: str,
+        user_token: str,
+    ) -> ProvisionResult:
+        self.calls.append(
+            {
+                "method": "create_task",
+                "space_id": str(space_id),
+                "template_id": str(template_id),
+                "tenant_id": tenant_id,
+                "username": username,
+            }
+        )
+        mode = self._active_failure("provision")
+        if mode:
+            self._raise_failure(mode, "provision")
+        resource_id = {"canway": "951", "zhongjin": "952"}.get(tenant_id, "953")
+        return ProvisionResult(
+            resource_type="TASK",
+            resource_id=resource_id,
+            space_id=str(space_id),
+            name=name,
+            tenant_id=tenant_id,
         )
 
 

@@ -247,6 +247,14 @@ LAB_USERS = _load_json_env("LAB_USERS", None)
 LAB_ENABLE_EDIT = os.getenv("LAB_ENABLE_EDIT", "true" if LAB_MODE == "mock" else "false").lower() == "true"
 LAB_ENABLE_TASK = os.getenv("LAB_ENABLE_TASK", "true" if LAB_MODE == "mock" else "false").lower() == "true"
 LAB_ENABLE_OPERATE = os.getenv("LAB_ENABLE_OPERATE", "false").lower() == "true"
+# 资源准备：默认关闭；仅允许指定租户的编辑角色通过固定 API 复制公共模板/创建任务。
+LAB_ENABLE_PROVISION = os.getenv("LAB_ENABLE_PROVISION", "false").lower() == "true"
+LAB_PROVISION_TENANTS = [
+    item.strip() for item in os.getenv("LAB_PROVISION_TENANTS", "canway,zhongjin").split(",") if item.strip()
+]
+LAB_PROVISION_ROLES = [
+    item.strip() for item in os.getenv("LAB_PROVISION_ROLES", "editor,space_admin").split(",") if item.strip()
+]
 LAB_GATEWAY_TIMEOUT = float(os.getenv("LAB_GATEWAY_TIMEOUT", "10"))
 # 仅本地 mock 模式可选的本地 BKFlow 页面根地址（例如 http://localhost:8000/）；
 # PMC 模式忽略该变量，真实地址始终来自 HTTPS 的 BKFLOW_SITE_URL。

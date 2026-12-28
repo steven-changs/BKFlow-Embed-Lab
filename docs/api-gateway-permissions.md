@@ -20,6 +20,22 @@
 3. 用户态调用使用当前已认证用户，不改成应用态代申请（`apply_token_by_app` 首版不申请）；
 4. 网关/接入日志不记录 `X-Bkapi-Authorization`、`bk_token`、`BKFLOW-TOKEN` 请求头，不记录含 `token=` 的查询串。
 
+## 1.1 资源准备（可选，仅 `LAB_ENABLE_PROVISION=true` 时）
+
+用于无法进入 BKFlow Web 的租户测试用户，以当前登录身份在专用空间 `G` 内准备测试资源。默认关闭，且仅允许 `LAB_PROVISION_TENANTS`（默认 canway、zhongjin）中的 `editor`/`space_admin` 使用：
+
+| 资源 operationId | 方法与路径（相对网关根） | 用途 |
+| --- | --- | --- |
+| `create_template` | `POST /space/{space_id}/create_template/` | 以 `source_template_id`（固定为公共模板 S）+ `auto_release=true` 复制本租户私有副本 |
+| `create_task` | `POST /space/{space_id}/create_task/` | 从公共模板 S 创建本租户任务，不启动任务 |
+
+约束：
+
+- 源模板固定为 `LAB_SCENARIOS.shared_view` 指向的公共模板 S，接口不接受前端传入模板 ID、流程树、任务名、租户或 URL；
+- 必须使用当前登录用户凭据与真实租户，禁止用 system 管理员冒充 canway/zhongjin；
+- 目标空间必须绑定新应用 `bkflow-embed-lab`（新建 global 空间 G），否则 BKFlow 应用校验会拒绝；
+- 创建结果只返回资源编号等最小字段，写入验收记录后由管理员回填 `LAB_SCENARIOS` 并重启应用。
+
 ## 2. 首版不申请
 
 | 资源 | 原因 |

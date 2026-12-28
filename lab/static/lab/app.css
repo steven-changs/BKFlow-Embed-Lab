@@ -388,6 +388,19 @@ h2 {
   min-height: 180px;
 }
 
+.provision-result {
+  background: var(--bk-card);
+  border: 1px solid var(--bk-border);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-top: 12px;
+  min-height: 120px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
 .kv {
   display: grid;
   grid-template-columns: 160px 1fr;

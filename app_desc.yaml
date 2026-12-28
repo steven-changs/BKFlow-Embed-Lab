@@ -56,6 +56,15 @@ modules:
           - name: LAB_ENABLE_OPERATE
             value: "false"
             description: 任务操作开关，首版关闭
+          - name: LAB_ENABLE_PROVISION
+            value: "false"
+            description: 资源准备开关（通过固定 API 复制本租户模板/创建任务），默认关闭
+          - name: LAB_PROVISION_TENANTS
+            value: "canway,zhongjin"
+            description: 允许使用资源准备的租户（逗号分隔）
+          - name: LAB_PROVISION_ROLES
+            value: "editor,space_admin"
+            description: 允许使用资源准备的验收台角色（逗号分隔）
           - name: LAB_CSRF_TRUSTED_ORIGINS
             value: ""
             description: 如需跨域来源访问时填写 https://<应用实际域名>

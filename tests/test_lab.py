@@ -1168,3 +1168,197 @@ class AdditionalLocalBoundaryTests(LabTestMixin, TestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json()["category"], "unexpected_parameter")
         self.assertNotIn("Location", resp)
+
+
+class ProvisioningTests(LabTestMixin, TestCase):
+    """资源准备：默认关闭、角色/租户限制、固定源资源与最小响应。"""
+
+    def post_copy(self, client: Client, payload: dict | None = None):
+        return client.post(
+            "/api/provision/template-copy/",
+            payload if payload is not None else {},
+            content_type="application/json",
+        )
+
+    def post_task(self, client: Client, payload: dict | None = None):
+        return client.post(
+            "/api/provision/task/",
+            payload if payload is not None else {},
+            content_type="application/json",
+        )
+
+    def test_provision_disabled_by_default(self) -> None:
+        """未开启资源准备开关时拒绝且不调用网关。"""
+        client = self.login(Client(), "canway_editor")
+        resp = self.post_copy(client)
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["category"], "provision_disabled")
+        self.assertEqual(self.gateway().calls, [])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_viewer_and_system_denied(self) -> None:
+        """只读用户和不在准备租户中的 system 管理员均不能准备资源。"""
+        viewer = self.login(Client(), "canway_alice")
+        resp = self.post_copy(viewer)
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["category"], "provision_not_allowed")
+        system = self.login(Client(), "system_admin")
+        resp = self.post_copy(system)
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["category"], "provision_not_allowed")
+        self.assertEqual(self.gateway().calls, [])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_editor_copies_shared_template_for_own_tenant(self) -> None:
+        """编辑角色复制公共模板时仅使用自身租户与固定源模板。"""
+        client = self.login(Client(), "canway_editor")
+        resp = self.post_copy(client)
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        created = data["created"]
+        self.assertEqual(created["resource_type"], "TEMPLATE")
+        self.assertEqual(created["resource_id"], "911")
+        self.assertEqual(created["space_id"], "900")
+        self.assertEqual(created["tenant"], "canway")
+        self.assertTrue(created["name"].startswith("lab-private-canway-"))
+        calls = self.gateway().calls
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["method"], "template_copy")
+        self.assertEqual(calls[0]["source_template_id"], "901")
+        self.assertEqual(calls[0]["tenant_id"], "canway")
+        self.assertEqual(calls[0]["username"], "canway_editor")
+        self.assertEqual(client.get("/api/report/").json()["items"][-1]["entry"], "provision")
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_editor_creates_task_from_shared_template(self) -> None:
+        """编辑角色创建任务时使用固定公共模板且不启动任务。"""
+        client = self.login(Client(), "canway_editor")
+        resp = self.post_task(client)
+        self.assertEqual(resp.status_code, 200)
+        created = resp.json()["created"]
+        self.assertEqual(created["resource_type"], "TASK")
+        self.assertEqual(created["resource_id"], "951")
+        self.assertEqual(created["tenant"], "canway")
+        calls = self.gateway().calls
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["method"], "create_task")
+        self.assertEqual(calls[0]["template_id"], "901")
+        self.assertEqual(calls[0]["tenant_id"], "canway")
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_provision_rejects_untrusted_parameters(self) -> None:
+        """资源准备接口拒绝模板 ID、租户或任务名等前端参数。"""
+        client = self.login(Client(), "canway_editor")
+        resp = self.post_copy(client, {"source_template_id": "999", "tenant": "zhongjin", "url": "https://evil/"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["category"], "unexpected_parameter")
+        self.assertEqual(self.gateway().calls, [])
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_provision_gateway_failure_is_sanitized(self) -> None:
+        """网关准备失败时只返回脱敏分类并记录 provision 错误事件。"""
+        client = self.login(Client(), "canway_editor")
+        self.gateway().set_failure("result_false", "provision")
+        resp = self.post_copy(client)
+        self.assertEqual(resp.status_code, 502)
+        data = resp.json()
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["category"], "provision_business")
+        self.assertNotIn("canway_editor", resp.content.decode("utf-8"))
+        items = client.get("/api/report/").json()["items"]
+        self.assertEqual(items[-1]["entry"], "provision")
+        self.assertEqual(items[-1]["result"], "error")
+
+    @override_settings(LAB_ENABLE_PROVISION=True)
+    def test_me_reports_provision_feature_allowed(self) -> None:
+        """api/me 仅对满足租户与角色条件的身份开放资源准备入口。"""
+        editor = self.login(Client(), "canway_editor")
+        self.assertTrue(editor.get("/api/me/").json()["features"]["provision"])
+        viewer = self.login(Client(), "canway_alice")
+        self.assertFalse(viewer.get("/api/me/").json()["features"]["provision"])
+
+
+class ProvisionGatewayAdapterTests(LabTestMixin, TestCase):
+    """真实网关资源准备请求路径、请求体与响应校验。"""
+
+    def _gateway(self):
+        from lab.gateway import RealGateway
+
+        return RealGateway(
+            app_code="bkflow-embed-lab",
+            app_secret="dummy-secret",
+            base_url="https://bkapi.example.com/api/bkflow-eng-svc/prod/",
+            timeout=5,
+        )
+
+    def test_copy_template_request_shape_and_response_validation(self) -> None:
+        """复制模板应调用 create_template 固定路径并校验返回资源归属。"""
+        import json as json_lib
+        from unittest.mock import MagicMock
+
+        gw = self._gateway()
+        fake_session = MagicMock()
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "result": True,
+                "code": "0",
+                "data": {
+                    "id": 55,
+                    "space_id": 14,
+                    "name": "lab-private-canway-1",
+                    "creator": "alice",
+                    "tenant_id": "canway",
+                },
+            },
+        )
+        gw._session = fake_session
+        created = gw.copy_template(
+            space_id="14",
+            source_template_id="101",
+            name="lab-private-canway-1",
+            username="alice",
+            tenant_id="canway",
+            user_token="user-bk-token",
+        )
+        self.assertEqual(created.resource_id, "55")
+        args, kwargs = fake_session.request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(args[1], "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/14/create_template/")
+        self.assertEqual(
+            kwargs["json"],
+            {"name": "lab-private-canway-1", "source_template_id": 101, "auto_release": True, "creator": "alice"},
+        )
+        auth = json_lib.loads(kwargs["headers"]["X-Bkapi-Authorization"])
+        self.assertEqual(auth["bk_token"], "user-bk-token")
+        self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "canway")
+
+    def test_create_task_request_shape_and_tenant_mismatch(self) -> None:
+        """创建任务应调用 create_task 固定路径并拒绝返回租户不一致。"""
+        from unittest.mock import MagicMock
+
+        gw = self._gateway()
+        fake_session = MagicMock()
+        fake_session.request.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "result": True,
+                "code": 0,
+                "data": {"id": 77, "space_id": 14, "template_id": 101, "creator": "alice", "tenant_id": "zhongjin"},
+            },
+        )
+        gw._session = fake_session
+        with self.assertRaises(GatewayError) as ctx:
+            gw.create_task(
+                space_id="14",
+                template_id="101",
+                name="lab-task-canway-1",
+                username="alice",
+                tenant_id="canway",
+                user_token="user-bk-token",
+            )
+        self.assertEqual(ctx.exception.category, "gateway_tenant_mismatch")
+        args, kwargs = fake_session.request.call_args
+        self.assertEqual(args[1], "https://bkapi.example.com/api/bkflow-eng-svc/prod/space/14/create_task/")
+        self.assertEqual(kwargs["json"], {"template_id": 101, "name": "lab-task-canway-1", "creator": "alice"})

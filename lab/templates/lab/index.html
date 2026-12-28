@@ -16,6 +16,8 @@
      data-launch-url="{% url 'lab_api_embed_launch' %}"
      data-embed-url="{% url 'lab_api_embed_ticket' %}"
      data-sdk-url="{% url 'lab_api_sdk_check' %}"
+     data-provision-copy-url="{% url 'lab_api_provision_template_copy' %}"
+     data-provision-task-url="{% url 'lab_api_provision_task' %}"
      data-report-url="{% url 'lab_api_report' %}"
      data-logout-url="{{ logout_url }}">
   <header class="topbar">
@@ -38,6 +40,7 @@
       <button type="button" class="nav-item" data-view="canvas">iframe 画布</button>
       <button type="button" class="nav-item" data-view="sdk">SDK 接口对照</button>
       <button type="button" class="nav-item" data-view="policy">权限验证</button>
+      <button type="button" class="nav-item" data-view="provision" id="nav-provision" hidden>资源准备</button>
       <button type="button" class="nav-item" data-view="report">验收记录</button>
       <div class="sidebar-foot">
         <button type="button" class="btn btn-ghost" id="drawer-toggle">诊断抽屉</button>
@@ -116,6 +119,25 @@
         <div class="card">
           <h2>已授权场景</h2>
           <div id="policy-scenarios"></div>
+        </div>
+      </section>
+
+      <section class="panel" id="view-provision" data-panel="provision" hidden>
+        <div class="panel-head">
+          <h1>资源准备</h1>
+          <p class="muted">通过 BKFlow 网关固定接口，以当前登录身份从公共模板复制本租户私有副本，或创建本租户任务（不启动）。</p>
+        </div>
+        <div class="card">
+          <p class="notice notice-warn">仅用于准备测试资源：接口不接受任意模板 ID、流程树、租户或任务名；源模板固定为公共模板 S。需要平台为应用授权 create_template / create_task 网关资源。</p>
+          <div class="toolbar">
+            <div class="toolbar-actions">
+              <button type="button" class="btn btn-primary" id="provision-copy">复制公共模板为本租户副本</button>
+              <button type="button" class="btn" id="provision-task">从公共模板创建本租户任务</button>
+            </div>
+          </div>
+          <div class="provision-result" id="provision-result">
+            <div class="empty-state">尚未执行资源准备</div>
+          </div>
         </div>
       </section>
 
