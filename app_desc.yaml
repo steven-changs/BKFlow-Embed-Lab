@@ -65,7 +65,7 @@ modules:
       processes:
         - name: web
           procCommand: bash bin/start_web.sh
-          resQuotaPlan: 1C2G
+          resQuotaPlan: 4C2G
           replicas: 1
           services:
             - name: web
